@@ -41,7 +41,24 @@ const COMMANDS: &[&str] = &[
     "drag_helper_done",
 ];
 
+/// ggml asks "is this macOS 15 or newer?" with `@available`, which clang answers from its own runtime library. Rust
+/// links without that library. Its std has the function, too, but link-time optimization of a release drops it.
+fn link_clang_runtime() {
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("aarch64") {
+        return; // no speech models there (Cargo.toml)
+    }
+    let output = std::process::Command::new("cc")
+        .arg("-print-runtime-dir")
+        .output()
+        .expect("clang of the Xcode command line tools");
+    let dir = String::from_utf8(output.stdout).expect("a path");
+    let library = std::path::Path::new(dir.trim()).join("libclang_rt.osx.a");
+    assert!(library.is_file(), "{} is missing", library.display());
+    println!("cargo:rustc-link-arg={}", library.display());
+}
+
 fn main() {
+    link_clang_runtime();
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
