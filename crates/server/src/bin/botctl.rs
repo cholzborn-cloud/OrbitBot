@@ -140,7 +140,7 @@ const HELP: &str = r#"botctl: tools for Orbis.
                       [--number N] [--tracking CARRIER:NR] [--total CENT] [--note T]
                                                     Report what you saw; "paid" only after the user tapped "Erledigt"
   botctl parcel add CARRIER NUMBER [--order ID]     Track a parcel
-  botctl watch add --url U (--below CENT | --available) [--name N]
+  botctl watch add --url U (--below CENT | --available) [--name N] [--variant V]
                                                     Watch a price (CENT in the shop's currency) or stock; you are woken only on a hit
   botctl watch list                                 What you watch
   botctl grant request --routine ID --per-order CENT --per-month CENT --origin URL [--days N] [--what TEXT]
