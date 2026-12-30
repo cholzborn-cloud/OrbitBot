@@ -114,6 +114,7 @@ let pageError = '';   // shown as a red band under the title when an action on t
 let loadError = null; // { page, message } when the data of a page could not be loaded
 let instructionsError = ''; // the profile page still works without the shared instructions
 const scrollPositions = new Map();
+let drawnPage = '', placedAt = 0, errorShown = ''; // the page that stands in the content, where it was put, and the failure it names
 const SAVED_ON_LEAVE = ['[data-input-setting="name"]', '[data-input-setting="occupation"]']; // saved when the field is left, without a button
 const DRAFT_FIELDS = ['[data-instructions]', '#settingsRuleContains', ...SAVED_ON_LEAVE];
 let painting = false;
@@ -244,7 +245,7 @@ function build() {
 function guarded(handler, saves = false) {
   return async event => {
     const sequence = loadSequence;
-    pageError = '';
+    pageError = errorShown = '';
     try { await handler(event); }
     catch (error) {
       // On another page by now, or closed: the band there would not say what failed, so a toast does.
@@ -311,7 +312,9 @@ export async function openSettings(page = 'general', anchor = null) {
     if (sequence !== loadSequence) return;
     const at = document.activeElement, above = at?.closest('[role="dialog"], [role="alertdialog"]') && !at.closest('[data-exiting]'); // the search opened while the page loaded keeps its field
     if (!whatOpen && !root.contains(at) && !above) root.focus({ preventScroll: true }); // the dialog itself, unless a field was chosen while the page loaded: no focus ring on the first row; Tab goes on from here
+    keepScroll();
     restoreScroll();
+    pendingAnchor = null;
   });
 }
 
@@ -331,13 +334,23 @@ export function closeSettings() {
 
 const scroller = () => root.querySelector('.st-scroll');
 
+/** Before a repaint: where the person scrolled to since the last one is where the page stays, whatever it was opened for. */
+function keepScroll() {
+  if (drawnPage !== currentPage || !root?.classList.contains('open')) return;
+  const at = scroller().scrollTop;
+  if (Math.abs(at - placedAt) > 1) { scrollPositions.set(currentPage, at); pendingAnchor = null; }
+}
+
+/** The page drawn anew goes back to where it was. A place asked for (a search hit) holds until the page has loaded: it may only
+ *  come with the data, and it is reached at once, because the next repaint would stop a glide. */
 function restoreScroll() {
   if (!root?.classList.contains('open')) return;
-  if (pendingAnchor) {
-    const target = content.querySelector(`[data-anchor="${pendingAnchor.replace(/[^a-z0-9-]/gi, '')}"]`);
-    if (target) target.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    pendingAnchor = null;
+  const target = pendingAnchor && content.querySelector(`[data-anchor="${pendingAnchor.replace(/[^a-z0-9-]/gi, '')}"]`);
+  if (target) {
+    target.scrollIntoView({ block: 'start' });
+    scrollPositions.set(currentPage, scroller().scrollTop);
   } else scroller().scrollTop = scrollPositions.get(currentPage) || 0;
+  placedAt = scroller().scrollTop;
 }
 
 function paintProfile() {
@@ -361,6 +374,10 @@ function pageTitle(page, failed = false) {
 
 function render() {
   if (!content) return;
+  keepScroll();
+  if (pageError && pageError !== errorShown) scrollPositions.set(currentPage, 0); // the reason stands at the top
+  errorShown = pageError;
+  drawnPage = '';
   paintProfile();
   if (loadError?.page === currentPage) {
     content.innerHTML = `${pageTitle(currentPage, true)}${errorBand(loadError.message, 'reload-page')}`;
@@ -377,6 +394,7 @@ function render() {
     else if (pendingAnchor && mode === 'plugins') showProvidersTab(pendingAnchor);
     if (mode === 'plugins') pendingAnchor = null;
     restoreScroll();
+    drawnPage = currentPage;
     return;
   }
   const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, dictation: () => dictationSection(store.get().serverState || {}), security: renderSecurity, vault: renderVault };
@@ -397,6 +415,7 @@ function render() {
   }
   keep();
   restoreScroll();
+  drawnPage = currentPage;
 }
 
 /** A repaint keeps focus on the same control (switches, pills, buttons with data keys). */
