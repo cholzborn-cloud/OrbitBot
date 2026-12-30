@@ -90,6 +90,8 @@ describe('serverText in English', () => {
     expect(english.serverText('Die Zusammenfassung ist fehlgeschlagen: kaputt')).toBe('The summary failed: kaputt');
     expect(english.serverText('Für „Büro“ ist nichts gespeichert.')).toBe('Nothing is saved for “Büro”.');
     expect(english.serverText('Postfach pausiert')).toBe('Mailbox paused');
+    expect(english.serverText('Dort wurde nicht nachgesehen: 1Password antwortet nicht.')).toBe('It was not searched: 1Password does not answer.');
+    expect(english.serverText('Dort wurde nicht nachgesehen: invalid token')).toBe('It was not searched: invalid token');
     // The name patterns take one name only, so longer sentences keep their own exact line.
     expect(english.serverText('Ava wurde gestoppt.')).toBe('Ava was stopped.');
     expect(english.serverText('Die Gruppe wurde gestoppt.')).toBe('The group was stopped.');

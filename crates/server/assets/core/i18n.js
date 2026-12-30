@@ -194,6 +194,9 @@ const EXACT = {
   'Programm 1Password fehlt auf dem Server': 'The 1Password program is missing on the server',
   'Noch kein Service-Konto gespeichert.': 'No service account saved yet.',
   '1Password ist verbunden.': '1Password is connected.',
+  '1Password antwortet nicht.': '1Password does not answer.',
+  '1Password hat den Aufruf abgelehnt.': '1Password refused the request.',
+  '1Password hat eine unlesbare Liste geschickt.': '1Password sent a list that cannot be read.',
   'Pausiert. Die Aufgabennotiz bleibt erhalten.': 'Paused. The task note is kept.',
   "Ich warte, bis du fertig bist. 👍": "I'll wait until you're done. 👍",
   "Ich hab pausiert. Schick mir den Auftrag einfach nochmal, wenn's weitergehen soll.": "I paused. Just send me the task again when you want me to continue.",
@@ -515,6 +518,7 @@ const SERVER_LINES = [
   [/^Meldet sich bei (\S+) mit deinem Login aus 1Password an\.$/, (_, site) => `Signs in at ${site} with your login from 1Password.`],
   // onepassword.rs card_text: the login belongs to another website than the page
   [/^Achtung: Der Eintrag „([\s\S]+)“ (?:hat in 1Password keine Website|gehört zu (.+)), die Seite ist aber (\S+)\. Trotzdem mit dem Login aus 1Password anmelden\?$/, (_, title, hosts, page) => `Warning: The item “${title}” ${hosts ? `belongs to ${hosts}, but` : 'has no website in 1Password, and'} the page is ${page}. Sign in with the login from 1Password anyway?`],
+  [/^Dort wurde nicht nachgesehen: ([\s\S]+)$/, (_, why) => `It was not searched: ${serverText(why)}`], // vault.rs: the line "1Password" above a secure form
   [/^Eintrag „(.+)“ in 1Password$/, (_, title) => `Item “${title}” in 1Password`],
   [/^Skill „(.+)“\. Die alte Fassung geht verloren\.$/, (_, name) => `Skill “${name}”. The old version is lost.`], // learn_api.rs
   [/^Die Routine liest jetzt (\S+)\.$/, (_, email) => `The routine now reads ${email}.`],

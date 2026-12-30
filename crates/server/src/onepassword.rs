@@ -365,6 +365,59 @@ impl OpLogin {
     }
 }
 
+/// Step two of the lookup order in `browser_login`: the vault had no entry called `name`; is there
+/// a 1Password item with that title? Titles are not unique: the one saved for the website of `url`
+/// goes first. Nothing is read yet, the user decides first.
+pub fn login_for(
+    items: Vec<OpItem>,
+    name: &str,
+    url: Option<&str>,
+) -> Result<Option<crate::vault::Login>, String> {
+    let wanted = name.trim();
+    let mut found: Vec<OpItem> = items
+        .into_iter()
+        .filter(|item| item.title.trim().eq_ignore_ascii_case(wanted))
+        .collect();
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let site = url.and_then(site_of).ok_or_else(|| {
+        "Nenne die Seite, auf der du dich anmeldest: botctl browser login NAME --url <seite>"
+            .to_string()
+    })?;
+    let own = found
+        .iter()
+        .position(|item| site_matches(&site, &item.hosts))
+        .unwrap_or(0);
+    let item = found.swap_remove(own);
+    Ok(Some(crate::vault::Login::OnePassword(OpLogin {
+        title: item.title,
+        vault: item.vault,
+        item_id: item.item_id,
+        vault_id: item.vault_id,
+        site,
+        hosts: item.hosts,
+    })))
+}
+
+/// Whether `login` may be filled on `page`: on the site the user allowed, and when that is the
+/// item's own website also on its other pages (a redirect to `www.`, the password on `login.`),
+/// over https on the usual port. A foreign website the user allowed counts for exactly that one.
+fn may_fill(login: &OpLogin, page: &str) -> bool {
+    let Some(site) = site_of(page) else {
+        return false;
+    };
+    let plain = |site: &str| {
+        site.strip_prefix("https://")
+            .is_some_and(|host| !host.contains(':'))
+    };
+    site == login.site
+        || (plain(&site)
+            && plain(&login.site)
+            && site_matches(&login.site, &login.hosts)
+            && site_matches(&site, &login.hosts))
+}
+
 impl App {
     fn onepassword(&self) -> Arc<dyn OnePassword> {
         self.onepassword
@@ -401,51 +454,17 @@ impl App {
         }
     }
 
-    /// Whether a service account token is saved but this server has no `op` program: the Orbi's
-    /// login then falls to the secure form, and says why.
-    pub fn onepassword_missing(&self) -> bool {
-        self.onepassword_state() == OpState::NoProgram
+    /// The titles of the dedicated vault, empty without a saved token. An error means that a token
+    /// is saved but 1Password could not be asked: "not there" would be wrong.
+    pub fn onepassword_titles(&self) -> Result<Vec<OpItem>, OpError> {
+        match self.onepassword_token() {
+            Some(token) => self.onepassword().list_titles(&token),
+            None => Ok(Vec::new()),
+        }
     }
 
-    /// The titles of the dedicated vault, empty when 1Password is not connected.
-    pub fn onepassword_titles(&self) -> Vec<OpItem> {
-        let Some(token) = self.onepassword_token() else {
-            return Vec::new();
-        };
-        self.onepassword().list_titles(&token).unwrap_or_default()
-    }
-
-    /// Step two of the lookup order in `browser_login`: the vault had no entry called `name`; is
-    /// there a 1Password item with that title? Nothing is read yet, the user decides first.
-    pub fn onepassword_login_for(
-        &self,
-        name: &str,
-        url: Option<&str>,
-    ) -> Result<Option<crate::vault::Login>, String> {
-        let wanted = name.trim();
-        let Some(item) = self
-            .onepassword_titles()
-            .into_iter()
-            .find(|item| item.title.trim().eq_ignore_ascii_case(wanted))
-        else {
-            return Ok(None);
-        };
-        let site = url.and_then(site_of).ok_or_else(|| {
-            "Nenne die Seite, auf der du dich anmeldest: botctl browser login NAME --url <seite>"
-                .to_string()
-        })?;
-        Ok(Some(crate::vault::Login::OnePassword(OpLogin {
-            title: item.title,
-            vault: item.vault,
-            item_id: item.item_id,
-            vault_id: item.vault_id,
-            site,
-            hosts: item.hosts,
-        })))
-    }
-
-    /// After "Erlauben": reads the login, masks it, fills it into the Orbi's browser. The page the
-    /// browser is on must be the site the user allowed, before each field.
+    /// After "Erlauben": reads the login, masks it, fills it into the Orbi's browser. `may_fill`
+    /// checks the page the browser is on before each field.
     pub fn onepassword_login(
         &self,
         bot_id: &str,
@@ -482,12 +501,13 @@ impl App {
                 password: &password,
                 code: &|| None,
             },
-            &|page| site_of(page).as_deref() != Some(login.site.as_str()),
+            &|page| !may_fill(login, page),
         )?;
-        if let End::Foreign(_) = end {
+        if let End::Foreign(page) = &end {
             return Err(format!(
-                "Der Browser ist nicht auf {}; es wurde nichts eingetragen.",
-                login.site
+                "Der Browser ist nicht auf {}, sondern jetzt auf {}; dort wurde nichts eingetragen.",
+                login.site,
+                site_of(page).unwrap_or_else(|| "einer anderen Seite".into())
             ));
         }
         Ok(login_answer(&end, &login.title, self.pc.has_live_screen()))
@@ -614,17 +634,88 @@ mod tests {
             )
             .unwrap();
         assert_eq!(app.onepassword_state(), OpState::NoProgram);
-        assert!(app.onepassword_titles().is_empty());
+        // Not an empty list: nobody looked.
+        assert_eq!(app.onepassword_titles(), Err(OpError::NotConnected));
         assert_eq!(
             app.onepassword_state().to_json()["message"],
             "Programm 1Password fehlt auf dem Server"
         );
-        // A login lookup falls through to the secure form.
-        assert!(
-            app.onepassword_login_for("otto.de", Some("https://otto.de/login"))
-                .unwrap()
-                .is_none()
-        );
+    }
+
+    fn find(
+        app: &App,
+        name: &str,
+        url: Option<&str>,
+    ) -> Result<Option<crate::vault::Login>, String> {
+        login_for(app.onepassword_titles().unwrap(), name, url)
+    }
+
+    #[test]
+    fn of_two_items_with_one_title_the_one_of_the_website_is_taken() {
+        let app = crate::runner::test_app();
+        let path = crate::runner::test_dir().join("op.json");
+        *app.onepassword.write().unwrap() = Arc::new(FileFake::new(path.clone()));
+        app.vault
+            .save(
+                &app.db,
+                None,
+                TOKEN_SECRET,
+                "api_key",
+                &json!({"value": "ops_t"}),
+            )
+            .unwrap();
+        let a = json!({"title": "Google", "vault": "A", "urls": ["https://fremd.example"]});
+        let b = json!({"title": "Google", "vault": "B", "urls": ["https://accounts.google.com"]});
+        let taken = |items: [&Value; 2], url: &str| {
+            std::fs::write(&path, json!({ "items": items }).to_string()).unwrap();
+            let Some(crate::vault::Login::OnePassword(login)) =
+                find(&app, "google", Some(url)).unwrap()
+            else {
+                panic!("expected a 1Password login");
+            };
+            let warns = login.card_text().starts_with("Achtung: ");
+            (login.vault_id, warns)
+        };
+        let google = "https://accounts.google.com/signin";
+        assert_eq!(taken([&a, &b], google), ("B".into(), false));
+        assert_eq!(taken([&b, &a], google), ("B".into(), false));
+        // Neither fits: the first one, with the warning.
+        assert_eq!(taken([&a, &b], "https://x.example"), ("A".into(), true));
+    }
+
+    #[test]
+    fn a_login_follows_its_own_website_but_no_other() {
+        let login = |site: &str, host: &str| OpLogin {
+            title: "otto.de".into(),
+            vault: "OrbitBot".into(),
+            item_id: "i".into(),
+            vault_id: "v".into(),
+            site: site.into(),
+            hosts: vec![host.into()],
+        };
+        let own = login("https://otto.de", "www.otto.de");
+        for page in [
+            "https://otto.de/",
+            "https://www.otto.de/login",
+            "https://login.otto.de",
+        ] {
+            assert!(may_fill(&own, page), "{page}");
+        }
+        for page in [
+            "http://www.otto.de",
+            "https://otto.de.boese.example",
+            "https://evilotto.de",
+            "https://www.otto.de:8443",
+            "about:blank",
+        ] {
+            assert!(!may_fill(&own, page), "{page}");
+        }
+        // Allowed on the warning card: that one website, not the item's own as well.
+        let foreign = login("https://fremd.example", "otto.de");
+        assert!(may_fill(&foreign, "https://fremd.example/login"));
+        for page in ["https://www.fremd.example", "https://otto.de"] {
+            assert!(!may_fill(&foreign, page), "{page}");
+        }
     }
 
     #[test]
@@ -642,9 +733,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(app.onepassword_state(), OpState::Connected);
-        let found = app
-            .onepassword_login_for("OTTO.de", Some("https://www.otto.de/login?x=1"))
-            .unwrap();
+        let found = find(&app, "OTTO.de", Some("https://www.otto.de/login?x=1")).unwrap();
         let Some(crate::vault::Login::OnePassword(login)) = found else {
             panic!("expected a 1Password login");
         };
@@ -654,13 +743,9 @@ mod tests {
             "Meldet sich bei www.otto.de mit deinem Login aus 1Password an."
         );
         // Without a page there is nothing to show the user.
+        assert!(find(&app, "otto.de", None).unwrap_err().contains("--url"));
         assert!(
-            app.onepassword_login_for("otto.de", None)
-                .unwrap_err()
-                .contains("--url")
-        );
-        assert!(
-            app.onepassword_login_for("gibts-nicht", Some("https://x.de"))
+            find(&app, "gibts-nicht", Some("https://x.de"))
                 .unwrap()
                 .is_none()
         );
@@ -757,6 +842,16 @@ printf '[%s]' "${{steps#,}}"
         );
         app.vault.expire_temp_masks_at(later);
         assert_eq!(app.vault.temp_mask_count(), 0);
+        // The user allowed "otto.de", the website sends the browser on to "www.otto.de".
+        std::fs::remove_file(dir.join("sent")).unwrap();
+        let short = OpLogin {
+            site: "https://otto.de".into(),
+            ..login.clone()
+        };
+        let done = app
+            .onepassword_login("bot", &short, "https://otto.de")
+            .unwrap();
+        assert_eq!(done["status"], "done");
         // A page that is not the allowed site gets nothing.
         let other = OpLogin {
             site: "https://boese.example".into(),
@@ -767,7 +862,8 @@ printf '[%s]' "${{steps#,}}"
         let error = app
             .onepassword_login("bot", &other, "https://boese.example/x")
             .unwrap_err();
-        assert!(error.contains("nicht auf"), "{error}");
+        assert!(error.contains("nicht auf https://boese.example"), "{error}");
+        assert!(error.contains("jetzt auf https://www.otto.de"), "{error}");
         let fills = std::fs::read_to_string(dir.join("fills")).unwrap();
         assert!(!fills.contains("geheim-pass-99"), "nothing was filled");
         assert!(!fills.contains("ich@example.org"));
@@ -871,9 +967,12 @@ printf '[%s]' "${{steps#,}}"
                 &json!({"value": "ops_t"}),
             )
             .unwrap();
-        let found = app
-            .onepassword_login_for("amazon (privat) / x", Some("https://www.amazon.de/ap"))
-            .unwrap();
+        let found = find(
+            &app,
+            "amazon (privat) / x",
+            Some("https://www.amazon.de/ap"),
+        )
+        .unwrap();
         let Some(crate::vault::Login::OnePassword(login)) = found else {
             panic!("expected a 1Password login");
         };
@@ -928,5 +1027,59 @@ printf '[%s]' "${{steps#,}}"
                 .unwrap()
                 .contains("fehlt auf dem Server")
         );
+    }
+
+    /// Regression: an expired token looked like "nothing saved", and the user typed the password.
+    #[test]
+    fn a_1password_that_fails_is_said_in_the_chat_and_to_the_orbi() {
+        let app = crate::runner::test_app();
+        let path = crate::runner::test_dir().join("op.json");
+        *app.onepassword.write().unwrap() = Arc::new(FileFake::new(path.clone()));
+        app.vault
+            .save(
+                &app.db,
+                None,
+                TOKEN_SECRET,
+                "api_key",
+                &json!({"value": "ops_t"}),
+            )
+            .unwrap();
+        app.browser
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let ask = |name: &str| {
+            let Ok(crate::vault::Login::Done(form)) =
+                app.browser_login(&bot.id, name, Some("https://x.example"), None)
+            else {
+                panic!("expected the secure form");
+            };
+            assert_eq!(form["status"], "form");
+            form
+        };
+        let cards = |kind: &str| -> Vec<Value> {
+            app.db
+                .messages_page(&bot.id, None, 50, None)
+                .into_iter()
+                .filter_map(|m| m.card)
+                .filter(|card| card["kind"] == kind)
+                .collect()
+        };
+        // 1Password works and has no such item: the form alone.
+        std::fs::write(&path, r#"{"items":[]}"#).unwrap();
+        assert!(ask("unbekannt").get("onepassword").is_none());
+        assert!(cards("line").is_empty());
+        std::fs::write(&path, "kein json").unwrap();
+        let form = ask("otto.de");
+        assert_eq!(form["onepassword"], "error");
+        let text = form["message"].as_str().unwrap();
+        assert!(text.contains("botctl onepassword connect"), "{text}");
+        let lines = cards("line");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["title"], "1Password");
+        assert_eq!(
+            lines[0]["text"],
+            "Dort wurde nicht nachgesehen: Die Probedatei ist kein JSON."
+        );
+        assert_eq!(cards("secureForm").len(), 2);
     }
 }

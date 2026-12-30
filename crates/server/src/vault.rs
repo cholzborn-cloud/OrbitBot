@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::browser_form::{self, Credentials, Driver, End, OrbiBrowser};
 use crate::db::{Db, Report, VaultEntry};
+use crate::onepassword::OpError;
 
 const KINDS: [&str; 5] = ["login", "api_key", "payment_card", "note", "address"];
 
@@ -324,6 +325,11 @@ impl Vault {
                 object.remove(key);
                 continue;
             };
+            // Copied text brings a space or a line break along, and websites and services refuse the
+            // value with it. A password may have one on purpose, a note keeps its form.
+            let as_typed =
+                kind == "note" || (kind == "login" && matches!(key.as_str(), "password" | "value"));
+            let text = if as_typed { text } else { text.trim() };
             let mut text = text.to_string();
             if matches!(key.as_str(), "url" | "sites") {
                 text = clean_site_text(&text);
@@ -701,13 +707,23 @@ impl crate::runner::App {
             .into());
         }
         // Lookup order: the OrbitBot vault, then 1Password, then the secure form.
-        let entry = self.db.vault_entry_by_name(name);
-        if entry.is_none()
-            && let Some(found) = self.onepassword_login_for(name, url)?
-        {
-            return Ok(found);
-        }
-        let Some(entry) = entry else {
+        let Some(entry) = self.db.vault_entry_by_name(name) else {
+            let unasked = match self.onepassword_titles() {
+                Ok(items) => match crate::onepassword::login_for(items, name, url)? {
+                    Some(found) => return Ok(found),
+                    None => None,
+                },
+                Err(error) => Some(error),
+            };
+            // An expired token or a silent 1Password: the user reads it above the form, before they
+            // type a password that 1Password may have.
+            if let Some(OpError::Failed(why)) = &unasked {
+                let text = format!("Dort wurde nicht nachgesehen: {}", self.vault.mask(why));
+                let _ = self.add_card(
+                    bot_id,
+                    json!({"kind":"line", "icon":"alert", "title":"1Password", "text":text}),
+                );
+            }
             // The website is bound on the server: the form asks for the e-mail and the password only.
             let mut extra = json!({});
             if let Some(site) = url.and_then(site_of) {
@@ -722,11 +738,21 @@ impl crate::runner::App {
                 extra["extraFields"] = json!(wanted);
             }
             let mut form = self.secret_form_with(bot_id, name, "login", extra)?;
-            // A saved token with no `op` on the server: 1Password could not be asked.
-            if self.onepassword_missing() {
-                form["onepassword"] = json!("not_connected");
+            // A token is saved, but 1Password could not be asked.
+            let note = unasked.map(|error| match error {
+                OpError::NotConnected => (
+                    "not_connected",
+                    "Programm 1Password fehlt auf dem Server, darum wurde dort nicht nachgesehen.",
+                ),
+                OpError::Failed(_) => (
+                    "error",
+                    "1Password hat einen Fehler gemeldet, darum wurde dort nicht nachgesehen; der Nutzer sieht das im Chat. Ist der Schlüssel abgelaufen, zeigt `botctl onepassword connect` die Karte für einen neuen.",
+                ),
+            });
+            if let Some((state, note)) = note {
+                form["onepassword"] = json!(state);
                 form["message"] = json!(format!(
-                    "{} Programm 1Password fehlt auf dem Server, darum wurde dort nicht nachgesehen.",
+                    "{} {note}",
                     form["message"].as_str().unwrap_or_default()
                 ));
             }
@@ -1201,7 +1227,7 @@ pub(crate) fn login_answer(end: &End, name: &str, live_screen: bool) -> Value {
         End::Refused => (
             "failed",
             format!(
-                "Die Seite hat die Anmeldung für „{name}“ nicht angenommen (Passwort oder E-Mail stimmen vermutlich nicht). Frag den Nutzer in einem Satz im Chat, ob die Zugangsdaten noch stimmen."
+                "Die Seite hat die Anmeldung für „{name}“ nicht angenommen (Passwort oder E-Mail stimmen vermutlich nicht). Sag dem Nutzer in einem Satz im Chat, dass er die Zugangsdaten in den Einstellungen unter „Tresor“ prüfen und ändern kann (liegt der Login in 1Password, dann dort) und das Passwort nicht in den Chat schreiben soll. Versuch es erst wieder, wenn er Bescheid gibt."
             ),
         ),
         End::Stuck => (
@@ -1370,14 +1396,15 @@ pub(crate) fn site_of(url: &str) -> Option<String> {
 
 /// The login page: the saved website by default. A page the Orbi names is allowed when
 /// its scheme, host and port match the saved website or one of the allowed `sites`
-/// (comma or line separated); any other page is `Foreign` and needs the user's OK.
+/// (comma or line separated); any other page is `Foreign` and needs the user's OK. An address
+/// without a scheme counts as https, like where it is saved (`check_login_value`).
 fn login_url(saved: &str, sites: &str, requested: Option<&str>) -> Result<LoginSite, String> {
-    let saved = reqwest::Url::parse(saved).map_err(|_| "The saved website is not a valid URL")?;
+    let (saved, _) = parse_site(saved).ok_or("The saved website is not a valid URL")?;
     let Some(requested) = requested.filter(|url| !url.trim().is_empty()) else {
         return Ok(LoginSite::Allowed(saved.to_string()));
     };
-    let url = reqwest::Url::parse(requested.trim())
-        .ok()
+    let url = parse_site(requested)
+        .map(|(url, _)| url)
         .filter(|url| matches!(url.scheme(), "http" | "https"))
         .ok_or("The login URL must be a web address")?;
     let site = url.origin().ascii_serialization();
@@ -1660,7 +1687,8 @@ fn is_plain_key(key: &str) -> bool {
 
 fn collect_values(value: &Value, output: &mut Vec<String>) {
     match value {
-        Value::String(value) if !value.is_empty() => output.push(value.clone()),
+        // Without the space an older version saved around it: a program prints the value without.
+        Value::String(value) if !value.trim().is_empty() => output.push(value.trim().to_string()),
         Value::Array(values) => values
             .iter()
             .for_each(|value| collect_values(value, output)),
@@ -2253,6 +2281,95 @@ mod tests {
             "https://login.example.org/"
         ));
         assert!(login_url(saved, "", Some("file:///etc/passwd")).is_err());
+    }
+
+    /// Regression: "otto.de" is taken when it is saved, but no sign-in with it ever began.
+    #[test]
+    fn a_website_saved_without_https_can_be_signed_in_to() {
+        let page = |saved: &str, url: Option<&str>| match login_url(saved, "", url).unwrap() {
+            LoginSite::Allowed(url) => url,
+            LoginSite::Foreign { site } => format!("foreign {site}"),
+        };
+        assert_eq!(page("example.com", None), "https://example.com/");
+        for (saved, url, opened) in [
+            (
+                "example.com",
+                "https://example.com/login",
+                "https://example.com/login",
+            ),
+            (
+                "example.com",
+                "example.com/login",
+                "https://example.com/login",
+            ),
+            (
+                "localhost:4271",
+                "https://localhost:4271/x",
+                "https://localhost:4271/x",
+            ),
+            (
+                "example.com",
+                "http://example.com",
+                "foreign http://example.com",
+            ),
+            (
+                "example.com",
+                "https://evil.test",
+                "foreign https://evil.test",
+            ),
+        ] {
+            assert_eq!(page(saved, Some(url)), opened, "{saved} {url}");
+        }
+        assert!(login_url("example.com", "", Some("file:///etc/passwd")).is_err());
+        let app = crate::runner::test_app();
+        let values = json!({"url": "example.com", "username": "anna", "password": "pw-123456"});
+        app.vault
+            .save(&app.db, None, "Beispiel", "login", &values)
+            .unwrap();
+        for url in [None, Some("https://example.com/login")] {
+            assert_eq!(
+                app.own_login_host("Beispiel", url).as_deref(),
+                Some("example.com")
+            );
+        }
+    }
+
+    /// Asked whether the login is still right, people wrote the new password into the chat.
+    #[test]
+    fn a_refused_login_sends_the_user_to_the_vault_not_the_password_to_the_chat() {
+        let answer = login_answer(&End::Refused, "Shop", true);
+        assert_eq!(answer["status"], "failed");
+        let text = answer["message"].as_str().unwrap();
+        assert!(text.contains("„Tresor“"), "{text}");
+        assert!(text.contains("nicht in den Chat"), "{text}");
+    }
+
+    #[test]
+    fn a_space_around_a_copied_value_is_not_saved_and_never_uncovers_it() {
+        let app = crate::runner::test_app();
+        let saved = |name: &str, kind: &str, values: Value| {
+            let entry = app.vault.save(&app.db, None, name, kind, &values).unwrap();
+            (app.vault.values(&entry).unwrap(), entry)
+        };
+        let (login, _) = saved(
+            "Shop",
+            "login",
+            json!({"username": "a@b.de ", "password": " pw 12345 "}),
+        );
+        assert_eq!(login["username"], "a@b.de");
+        assert_eq!(login["password"], " pw 12345 ", "a password stays as typed");
+        let (note, _) = saved("Notiz", "note", json!({"value": "  eingerückt\n"}));
+        assert_eq!(note["value"], "  eingerückt\n");
+        let (_, mut key) = saved("Dienst", "api_key", json!({"value": " sk-test-1234\n"}));
+        assert_eq!(app.vault.env_value(&key).unwrap(), "sk-test-1234");
+        // An entry of an older version still has the space; the program prints the key without it.
+        (key.ciphertext, key.nonce) = app
+            .vault
+            .encrypt(&json!({"value": "sk-alt-5678 "}))
+            .unwrap();
+        app.db.put_vault_entry(&key).unwrap();
+        app.vault.refresh_values(&app.db).unwrap();
+        assert_eq!(app.vault.mask("key=sk-alt-5678\n"), "key=••••••\n");
     }
 
     #[test]
