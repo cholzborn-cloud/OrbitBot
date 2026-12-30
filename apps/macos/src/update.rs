@@ -250,8 +250,9 @@ impl Updater {
         // Nothing of an earlier version or of a broken attempt stays.
         remove(dir)?;
         fs::create_dir_all(dir).map_err(|e| or_no_space(e.to_string(), dir, 0))?;
-        // The image and the app in it lie side by side for a moment, and the app is the larger one.
-        if host::free_space(dir).is_some_and(|free| free < file.size.saturating_mul(2)) {
+        // The image and the app in it lie side by side for a moment, and the app is almost twice as large
+        // (0.5.16: 71 and 124 MB).
+        if host::free_space(dir).is_some_and(|free| free < file.size.saturating_mul(3)) {
             return Err(no_space());
         }
         let dmg = dir.join("OrbitBot.dmg");
@@ -560,7 +561,10 @@ fn unpack(dmg: &Path, dir: &Path) -> Result<(), String> {
             .arg(dmg),
     );
     let (app, staged) = (mount.join("OrbitBot.app"), dir.join(STAGED));
-    let copied = mounted && quiet(Command::new("/usr/bin/ditto").arg(&app).arg(&staged));
+    // `ditto` only tells how the last file went (*measured* on a full disk): count what arrived.
+    let copied = mounted
+        && quiet(Command::new("/usr/bin/ditto").arg(&app).arg(&staged))
+        && contents(&app) == contents(&staged);
     let result = if copied {
         Ok(())
     } else {
@@ -574,6 +578,23 @@ fn unpack(dmg: &Path, dir: &Path) -> Result<(), String> {
     detach(&mount);
     let _ = fs::remove_dir(&mount);
     result
+}
+
+/// How many files, links and folders lie under `path`, and how many bytes the files hold.
+fn contents(path: &Path) -> (u64, u64) {
+    let (mut count, mut bytes) = (0, 0);
+    let mut open = vec![path.to_path_buf()];
+    while let Some(folder) = open.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            count += 1;
+            match entry.metadata() {
+                Ok(meta) if meta.is_dir() => open.push(entry.path()),
+                Ok(meta) if meta.is_file() => bytes += meta.len(),
+                _ => {}
+            }
+        }
+    }
+    (count, bytes)
 }
 
 /// What a file or folder takes on the disk, 0 when it is not there.
@@ -937,6 +958,8 @@ mod tests {
         let app = dir.join("content/OrbitBot.app");
         fs::create_dir_all(&app).unwrap();
         fs::write(app.join("large"), vec![0; 30_000_000]).unwrap();
+        // `ditto` copies this one last and calls it a success.
+        fs::write(app.join("small"), "x").unwrap();
         let (image, disk, mount) = (
             dir.join("x.dmg"),
             dir.join("disk.dmg"),

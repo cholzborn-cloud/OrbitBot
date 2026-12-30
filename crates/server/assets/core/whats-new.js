@@ -11,7 +11,7 @@ import { liven, mountAll, orb } from './orbi.js';
 import { I, svg } from './icons.js';
 
 export const RELEASE = {
-  version: '0.5.16', date: '2026-12-27',
+  version: '0.5.16', date: '2026-12-30',
   notes: [
     [t('Jeder Orbi macht, was er am besten kann.', 'Every Orbi does what it does best.'), t('', ''), 'categories'],
     [t('Fertige Dateien öffnest du mit einem Klick.', 'Open finished files with one click.'), t('', ''), 'file'],
