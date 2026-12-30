@@ -15,6 +15,10 @@
 
 - The preview of an HTML file shows the running page instead of its source text
 
+### Fixed
+
+- Bold letters inside words in italics, such as a Latin ending, show as bold. Before, stars stood in the sentence
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

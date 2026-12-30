@@ -116,27 +116,37 @@ function solidAt(text, i, math) {
   if (char === ']') { LINK_TARGET.lastIndex = i; const target = LINK_TARGET.exec(text); return target ? target[0].length : 0; }
   return 0;
 }
-/** The run of equal marks ("*", "**", "***", "__", "~~") at `i`: its length and whether it may open or close, as in CommonMark; "_" not inside a word. */
+const signChar = char => !!char && !wordChar(char) && !/\s/.test(char);
+/**
+ * The run of equal marks ("*", "**", "***", "__", "~~") at `i`: its length and whether it may open or close, as in CommonMark; "_" not
+ * inside a word. `both`: it touches something on both sides and could open there ("a**b", "(**b"), so closing is only one reading.
+ */
 function markRun(text, i, from = 0) {
   const char = text[i];
   let size = 1;
   while (text[i + size] === char) size++;
   const before = i > from ? text[i - 1] : '', after = text[i + size] || '', solo = char === '~' && size !== 2;
+  const left = !!after && !/\s/.test(after) && !(signChar(after) && wordChar(before));
   return {
-    char, size,
+    char, size, both: left && !!before && !/\s/.test(before),
     opens: !solo && !!after && !/\s/.test(after) && !(char === '_' && wordChar(text[i - 1])),
     closes: !solo && !!before && !/\s/.test(before) && !(char === '_' && wordChar(after)),
   };
 }
 /**
- * Lets a run close marks in `open` ([{ char, size }], the innermost last) and then open what is left of it. Bold in italics works both
- * ways, and "***" closes or opens both at once. Returns how many characters it used until the outermost mark was closed (-1: it is
- * still open) and whether everything matched without a mark left over.
+ * CommonMark's rule of three: a mark that could open or close does not pair with one when their lengths add up to a multiple of three.
+ * So the "**" in "*Puella**e** …*" opens bold inside the italics instead of closing them with half of itself.
+ */
+const pairs = (mark, run) => !((mark.both || run.both) && (mark.full + run.size) % 3 === 0 && (mark.full % 3 || run.size % 3));
+/**
+ * Lets a run close marks in `open` ([{ char, size, full, both }], the innermost last; full: how long its run was) and then open what
+ * is left of it. Bold in italics works both ways, and "***" closes or opens both at once. Returns how many characters it used until
+ * the outermost mark was closed (-1: it is still open) and whether everything matched without a mark left over.
  */
 function applyRun(open, run) {
   let left = run.size, clean = true;
   while (run.closes && left && open.length) {
-    const same = open.map((mark, at) => ({ ...mark, at })).filter(mark => mark.char === run.char).reverse();
+    const same = open.map((mark, at) => ({ ...mark, at })).filter(mark => mark.char === run.char && pairs(mark, run)).reverse();
     if (!same.length) break;
     let sum = 0, count = 0;
     while (count < same.length && sum < left) sum += same[count++].size;
@@ -144,19 +154,19 @@ function applyRun(open, run) {
     if (sum !== left) {
       const exact = same.find(mark => mark.size === left);
       if (exact) hit = exact;
-      else if (hit.size > 2 && left < hit.size) { open.length = hit.at + 1; open[hit.at] = { char: hit.char, size: hit.size - left }; left = 0; break; }
+      else if (hit.size > 2 && left < hit.size) { open.length = hit.at + 1; open[hit.at] = { ...open[hit.at], size: hit.size - left }; left = 0; break; }
       else if (hit.size > left) break;
     }
     if (hit.at < open.length - 1) clean = false;
     open.length = hit.at; left -= hit.size;
     if (!open.length) return { used: run.size - left, clean: clean && !left };
   }
-  if (left && run.opens) open.push({ char: run.char, size: left });
+  if (left && run.opens) open.push({ char: run.char, size: left, full: run.size, both: run.both });
   return { used: -1, clean };
 }
-/** Where the mark of `size` characters whose content starts at `from` is closed: { end, clean } (end: the closing mark's first character); end -1: nowhere, `closers` says whether any mark of its kind could close at all. */
-function closingMark(text, from, char, size, math) {
-  const open = [{ char, size }];
+/** Where the mark of `size` characters (part of the run `opener`) whose content starts at `from` is closed: { end, clean } (end: the closing mark's first character); end -1: nowhere, `closers` says whether any mark of its kind could close at all. */
+function closingMark(text, from, opener, size, math) {
+  const char = opener.char, open = [{ char, size, full: opener.size, both: opener.both }];
   let clean = true, closers = false;
   for (let i = from; i < text.length;) {
     const solid = solidAt(text, i, math);
@@ -198,7 +208,7 @@ export function inlineMarkdown(text, options = {}) {
       const run = markRun(text, i);
       // "***a** b*" is italics around bold, "***a* b**" the other way round: the reading in which every mark finds its partner wins.
       const found = run.opens && !hopeless.has(char) ? (run.size === 1 ? [1] : run.size === 2 ? [2] : [2, 1])
-        .map(size => ({ size, ...closingMark(text, i + size, char, size, options.math !== false) })) : [];
+        .map(size => ({ size, ...closingMark(text, i + size, run, size, options.math !== false) })) : [];
       // No mark of this kind closes from here on: later ones are text without looking again.
       if (found.length && found.every(one => one.end < 0 && !one.closers)) hopeless.add(char);
       const mark = found.find(one => one.clean) || found.find(one => one.end >= 0);
