@@ -274,14 +274,12 @@ async fn the_asker_does_not_stay_silent_after_the_answer() {
     assert!(app.silences_the_user(&bots[0].id, "STILL"));
 }
 
-/// Its turn of `root` that got the answer is over; `cut`: a newer message or a pause ended it.
-fn answer_ends(app: &Arc<App>, bot: &Bot, root: i64, cut: bool) {
+/// A newer message of the user cut off its turn of `root` that got the answer.
+fn answer_is_cut(app: &Arc<App>, bot: &Bot, root: i64) {
     let turn = app.db.group_turns(root).pop().unwrap();
     assert!(turn.bot_id == bot.id && crate::group::brings_answer(&turn));
     app.state().get_mut(&bot.id).unwrap().run = None;
-    if cut {
-        app.note_cut_group_turn(turn.id);
-    }
+    app.note_cut_group_turn(turn.id);
     app.db.set_status(turn.id, "done").unwrap();
 }
 
@@ -306,7 +304,7 @@ async fn a_tapped_answer_cut_off_by_the_next_message_leaves_its_job_open() {
             app.answer_in_group(&group, &pick(ids[0], 0), None).unwrap();
             works(&app, &group, orbi, root);
             say(result);
-            answer_ends(&app, orbi, root, true);
+            answer_is_cut(&app, orbi, root);
         } else {
             let turn = app.db.group_turns(root).pop().unwrap();
             app.note_cut_group_turn(turn.id);
