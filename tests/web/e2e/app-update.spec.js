@@ -233,6 +233,28 @@ test('the news window over the card keeps the keyboard when the last Orbi finish
   expect(await calls(page)).not.toContain('app_update_install');
 });
 
+test('a click into the news window over the card does not hand Enter to the restart when the last Orbi finishes', async ({ page }) => {
+  await start(page, ready);
+  const work = working => page.evaluate(async working => {
+    const { store } = await import('/assets/core/app.js');
+    store.set({ bots: store.get().bots.map(bot => ({ ...bot, working })) });
+  }, working);
+  await work(true);
+  await page.locator('#sbUpdate').click();
+  const dialog = page.locator('.update-card');
+  await dialog.getByRole('button', { name: 'Aktualisieren' }).click();
+  await expect(dialog).toHaveAttribute('data-state', 'working');
+  await dialog.getByRole('button', { name: 'Alles Neue ansehen' }).click();
+  await motionDone(page);
+  await page.locator('.wn-words .wn-pane.on h3').click(); // nothing there takes the focus
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await work(false);
+  await expect(dialog).toHaveAttribute('data-state', 'ready');
+  expect(await page.evaluate(() => !!document.activeElement.closest('.update-card'))).toBe(false);
+  await page.keyboard.press('Enter');
+  expect(await calls(page)).not.toContain('app_update_install');
+});
+
 test('the fill only moves forward from loading to restart, and the install does not wait for the motion', async ({ page }) => {
   await start(page, { state: 'downloading', version: '0.5.99', percent: 45 });
   await page.locator('#sbUpdate').click();

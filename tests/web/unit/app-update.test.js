@@ -163,6 +163,58 @@ describe('a newer version of the Mac app', () => {
     await done;
   });
 
+  it('keeps "did not work" while the app loads that version again', async () => {
+    vi.useFakeTimers();
+    answers.app_update_status = { state: 'none', cameBack: true };
+    const update = await load();
+    update.startAppUpdates();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(title()).toBe('Das Update hat nicht geklappt');
+    answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(update.appUpdates().state).toBe('ready');
+    expect(title()).toBe('Das Update hat nicht geklappt');
+    press('[data-retry]');
+    expect(names()).toContain('app_update_install');
+  });
+
+  it('keeps "did not work" while the progress of that download moves', async () => {
+    vi.useFakeTimers();
+    answers.app_update_status = { state: 'downloading', version: '9.9.9', percent: 5, cameBack: true };
+    const update = await load();
+    update.startAppUpdates();
+    await vi.advanceTimersByTimeAsync(10);
+    answers.app_update_status = { state: 'downloading', version: '9.9.9', percent: 20 };
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(update.appUpdates().percent).toBe(20);
+    expect(title()).toBe('Das Update hat nicht geklappt');
+  });
+
+  it('a look by hand answers over "did not work"', async () => {
+    answers.app_update_status = { state: 'none', cameBack: true };
+    const update = await load();
+    update.startAppUpdates();
+    await vi.waitFor(() => expect(title()).toBe('Das Update hat nicht geklappt'));
+    answers.app_update_status = answers.app_update_check = { state: 'ready', version: '9.9.9', notes: [] };
+    expect(await update.lookForUpdate(true)).toBe(true);
+    expect(title()).toBe('Update bereit');
+    press('.up-x');
+  });
+
+  it('shows the newer download when the app says the ready version is gone', async () => {
+    answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
+    const update = await load();
+    update.startAppUpdates();
+    await vi.waitFor(() => expect(update.appUpdates()?.state).toBe('ready'));
+    update.openUpdate();
+    answers.app_update_install = 'Das Update ist noch nicht bereit. Versuche es gleich noch einmal.';
+    answers.app_update_status = { state: 'downloading', version: '9.9.10', percent: 5 };
+    press('[data-go]');
+    await vi.waitFor(() => expect(title()).toBe('Neue Version wird geladen'));
+    expect(document.querySelector('.modal.open .up-x').hidden).toBe(false);
+    press('.up-x');
+  });
+
   it('says who is still at work before it restarts', async () => {
     answers.app_update_status = { state: 'ready', version: '9.9.9', notes: [] };
     const update = await load();

@@ -229,6 +229,8 @@ export function openUpdate({ failed = null } = {}) {
   if (card?.ctl.layer.isConnected) { card.show(failed); return card.done; }
   let step = '', error = failed ?? (update?.state === 'error' ? update.error : null), retrying = false, shown = '', stop = () => {}, settle;
   let phase = '', level = null; // what the card last showed, and how full it was
+  // A failure told from outside is said only once: the app loading that version again by itself must not wipe it.
+  let told = failed != null;
   const done = new Promise(resolve => { settle = resolve; });
   const from = source();
   const searching = () => (retrying || isLooking()) && !COMING.includes(known?.state);
@@ -298,7 +300,9 @@ export function openUpdate({ failed = null } = {}) {
       const moved = pieces.map((part, i) => part.innerHTML !== old[i]); // what stays the same stands still
       handOver(element, before.filter(([part], i) => moved[i] && part.childNodes.length), pieces.filter((_, i) => moved[i]), around.height);
     }
-    // Whoever reads in the window over the card stays there: the next Enter would otherwise restart the app.
+    // Whoever reads in the window over the card stays there: the next Enter would otherwise restart the app. A click into
+    // that window's text leaves the keyboard on the page itself, so which window lies on top counts as well.
+    if (!first && [...document.querySelectorAll('.modal.open')].at(-1) !== ctl.layer) return;
     const at = document.activeElement;
     if (!first && at && at !== document.body && !element.contains(at)) return;
     // Not on "Anyway": a second Enter or click must not restart over working Orbis.
@@ -323,12 +327,14 @@ export function openUpdate({ failed = null } = {}) {
   /** Restarts, but says first who is still at work. */
   function go() {
     error = null;
+    told = false;
     if (step !== 'ask' && working()) { step = 'ask'; draw(); return; }
     install();
   }
   function retry() {
     retrying = true;
     error = null;
+    told = false;
     draw();
     look().then(problem => {
       retrying = false;
@@ -351,11 +357,12 @@ export function openUpdate({ failed = null } = {}) {
   });
   const stopUpdates = onAppUpdates(state => {
     if (step === 'install') return;
+    if (isLooking()) told = false; // the user looks by hand (the menu of the Mac app): that answer counts
     // While the app looks, it still reports the old failure; a version on its way ends it.
-    if (COMING.includes(state?.state)) error = null;
+    if (COMING.includes(state?.state)) { if (!told) error = null; }
     else if (retrying) return;
     else if (!isLooking()) {
-      if (state?.state === 'error') error = state.error;
+      if (state?.state === 'error') { error = state.error; told = false; }
       else if (shown.startsWith('searching')) error = null;
     }
     if (state?.state !== 'ready') step = '';
@@ -371,7 +378,7 @@ export function openUpdate({ failed = null } = {}) {
   place(element, from);
   if (reducedMotion()) element.parentElement.animate({ opacity: [0, 1] }, { duration: 160 });
   else if (from) grow(element, from);
-  card = { ctl, done, show: sentence_ => { if (sentence_ != null) { error = sentence_; draw(); } } };
+  card = { ctl, done, show: sentence_ => { if (sentence_ != null) { error = sentence_; told = true; draw(); } } };
   return done;
 }
 

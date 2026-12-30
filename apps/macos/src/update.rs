@@ -14,8 +14,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Where the files of the newest published release are. A private repository or one without a release
@@ -281,7 +281,21 @@ impl Updater {
         ready: &dyn Fn(&str, &Path) -> Result<(), String>,
     ) -> Result<(), String> {
         // A look started by opening the app may be running: wait for it. Two clicks are kept apart by the caller.
-        let _work = self.work.lock().unwrap_or_else(|e| e.into_inner());
+        // But not for a download it began: that takes minutes, and the card is locked for as long as this runs.
+        let _work = loop {
+            match self.work.try_lock() {
+                Ok(work) => break work,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if matches!(
+                *self.state.lock().unwrap(),
+                State::Downloading(..) | State::Preparing(_)
+            ) {
+                return Err(busy());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
         let State::Ready(release) = self.state.lock().unwrap().clone() else {
             return Err(busy());
         };
@@ -778,6 +792,7 @@ fn busy() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, mpsc};
 
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("orbitbot-upd-{name}-{}", std::process::id()));
@@ -1336,6 +1351,46 @@ mod tests {
         fs::create_dir(&app).unwrap();
         assert!(replaceable(&app));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Calls `install` on another thread while the test holds `work`, as a running check does.
+    fn install_beside(updater: &Arc<Updater>) -> mpsc::Receiver<Result<(), String>> {
+        let (done, result) = mpsc::channel();
+        let updater = Arc::clone(updater);
+        std::thread::spawn(move || {
+            let _ = done.send(updater.install("dev.orbitbot.test", &|_, _| Ok(())));
+        });
+        result
+    }
+
+    #[test]
+    fn an_install_does_not_wait_for_a_download() {
+        let release: Release = serde_json::from_str(&feed("9.9.9")).unwrap();
+        for state in [
+            State::Downloading(release.clone(), 5),
+            State::Preparing(release),
+        ] {
+            let updater = Arc::new(Updater::default());
+            updater.set(state);
+            let work = updater.work.lock().unwrap();
+            let result = install_beside(&updater).recv_timeout(Duration::from_secs(2));
+            drop(work);
+            assert_eq!(result, Ok(Err(busy())));
+        }
+    }
+
+    #[test]
+    fn an_install_waits_for_a_look_that_only_looks() {
+        let updater = Arc::new(Updater::default());
+        updater.set(State::Ready(serde_json::from_str(&feed("9.9.9")).unwrap()));
+        let work = updater.work.lock().unwrap();
+        let result = install_beside(&updater);
+        assert!(result.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(work);
+        let answer = result.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Past the wait it fails for another reason: a test program is no signed app.
+        assert_ne!(answer, Err(busy()));
+        assert!(answer.is_err());
     }
 
     #[test]
