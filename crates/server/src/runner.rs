@@ -1622,18 +1622,18 @@ impl App {
                 .filter(|c| !"#*_`>[]".contains(*c))
                 .collect();
             let t = adapters::short(&t);
-            if t.is_empty() {
-                m.card
-                    .and_then(|q| {
-                        q["question"]
-                            .as_str()
-                            .or(q["text"].as_str())
-                            .map(String::from)
-                    })
-                    .unwrap_or_default()
-            } else {
-                t
+            if !t.is_empty() {
+                return t;
             }
+            // No words of its own: what the card is about (a mail draft: its subject, else its text), or the file it brings.
+            let card = m.card.as_ref().and_then(|card| {
+                ["question", "text", "subject", "body"]
+                    .into_iter()
+                    .filter_map(|key| card[key].as_str().map(adapters::short))
+                    .find(|words| !words.is_empty())
+            });
+            card.or_else(|| m.attachments.first().map(|file| file.name.clone()))
+                .unwrap_or_default()
         });
         let mut v = json!({
             "id": b.id, "name": b.name, "job": b.job, "harness": b.harness, "model": b.model, "effort": b.effort,
@@ -12580,6 +12580,29 @@ mod tests {
         assert_eq!(preview(), "Danke!");
         ask("Noch etwas?");
         assert_eq!(preview(), "Noch etwas?");
+    }
+
+    #[test]
+    fn the_chat_list_previews_a_draft_and_a_file_without_words() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        let preview = || app.bot_view(&app.db.bot(&bot.id).unwrap())["preview"].clone();
+        let draft = |subject: &str| {
+            json!({"kind": "draft", "status": "draft", "channel": "email", "recipients": ["a@b.de"],
+                "subject": subject, "body": "Hallo Anna,\n\nkommst du?"})
+        };
+        app.add_card(&bot.id, draft("Samstag")).unwrap();
+        assert_eq!(preview(), "Samstag");
+        app.add_card(&bot.id, draft("")).unwrap();
+        assert_eq!(preview(), "Hallo Anna, kommst du?");
+        let photo = app
+            .db
+            .add_attachment("f1", &bot.id, "foto.png", "image/png", 3)
+            .unwrap();
+        app.db
+            .add_message_with(&bot.id, "", None, None, &[photo])
+            .unwrap();
+        assert_eq!(preview(), "foto.png");
     }
 
     #[test]

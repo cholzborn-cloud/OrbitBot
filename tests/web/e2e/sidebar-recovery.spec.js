@@ -199,4 +199,22 @@ test('a group row keeps its newest message: an older one sent again and a silent
     await push(line(group.id, 1, 4, 'Nach dem Leeren'));
     await expect(row).toContainText('Nach dem Leeren');
   } finally { for (const item of made) await request.delete(`/api/groups/${item.id}`); }
+
+// A mail draft and a file come without words of their own: the line under the group used to read "Orbi: " and nothing.
+test('a group whose last message is a draft or a file says which one', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const make = async name => (await request.post('/api/bots', { data: { name } })).json();
+  const bots = [await make('Vorschau A'), await make('Vorschau B')], groups = [];
+  try {
+    for (const name of ['Mit Entwurf', 'Mit Datei']) groups.push(await (await request.post('/api/groups', { data: { name, members: bots.map(bot => bot.id), welcome: false } })).json());
+    const last = [{ card: { kind: 'draft', status: 'draft', channel: 'email', recipients: ['a@b.de'], subject: 'Samstag', body: 'Hallo' } }, { attachments: [{ id: 'x', name: 'plan.pdf', mediaType: 'application/pdf', size: 3 }] }];
+    for (const [at, group] of groups.entries()) await page.route(url => url.pathname === `/api/groups/${group.id}/messages`, route => route.request().method() === 'GET'
+      ? route.fulfill(json([{ id: 5, groupId: group.id, sender: bots[0].id, text: '', at: Date.now(), attachments: [], ...last[at] }])) : route.fallback());
+    await page.goto('/');
+    await expect(page.locator(`[data-key="group:${groups[0].id}"] small`)).toHaveText('Vorschau A: Samstag');
+    await expect(page.locator(`[data-key="group:${groups[1].id}"] small`)).toHaveText('Vorschau A: plan.pdf');
+  } finally {
+    for (const group of groups) await request.delete(`/api/groups/${group.id}`);
+    for (const bot of bots) await request.delete(`/api/bots/${bot.id}`);
+  }
 });

@@ -697,7 +697,9 @@ function takenBack(type, id, message) {
 function groupPreview(message) {
   const sender = message.routine || message.sender && botById(message.sender)?.name;
   const text = message.routine ? message.text.replace(/\s*<untrusted_data_[\s\S]*$/, '') : sender ? serverText(message.text) : message.text;
-  const plain = plainPreview(text);
+  // A mail draft or a file can come without words: then its subject, its text or its name.
+  const { subject, body } = message.card || {};
+  const plain = plainPreview(text || subject || body || message.attachments?.[0]?.name || '');
   return sender ? `${sender}: ${plain}` : plain;
 }
 
