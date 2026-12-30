@@ -419,6 +419,7 @@ const EXACT = {
   'Das Bezahlen läuft noch': 'The payment is still running',
   'Der Server hat schon auf Bezahlen geklickt, das lässt sich nicht mehr stoppen. Das Ergebnis steht gleich hier.': 'The server has already clicked Pay, that can no longer be stopped. The result shows here in a moment.',
   'Du hast vor dem Bezahlen gestoppt. Es ist nichts bestellt und nichts bezahlt.': 'You stopped before the payment. Nothing was ordered and nothing was paid.',
+  'In der Kasse liegt inzwischen ein anderer Einkauf. Der Orbi stellt diesen neu zusammen, dann kommt eine neue Bezahlkarte.': 'The checkout holds another purchase by now. The Orbi puts this one together again, then a new pay card comes.',
   'In der Kasse steht vielleicht noch deine Karte. Tippe auf der Karte im Chat auf Erledigt oder Gerade nicht, dann macht er weiter.': 'Your card may still be in the checkout. Tap Done or Not now on the card in the chat, then the Orbi goes on.',
   'Die Bank oder der Shop will eine Bestätigung, oder die Seite war unklar. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The bank or the shop wants a confirmation, or the page was unclear. Please check your bank or the order mail. Nothing is ordered again.',
   'Die Kasse blieb nach dem Klick stehen. Bitte Bank oder Bestellmail prüfen. Es wird nichts noch einmal bestellt.': 'The checkout stopped after the click. Please check your bank or the order mail. Nothing is ordered again.',
