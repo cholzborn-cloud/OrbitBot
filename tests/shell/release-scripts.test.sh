@@ -387,7 +387,7 @@ image_run 900 >/dev/null
 check_step 'a cache that others may use stays' 'image rm orbitbot-sandbox:previous' "$(grep -E '^(builder|image rm)' "$images/calls" || true)"
 # Speech input: the image in use stays when there is no room for a new one or its build fails, and nothing is
 # said to be missing then. The note that the programs wait for room never gets lost.
-speech_part="$image_part"$'\n'"$(take speech_image)"$'\n'"$(take speech_failed)"$'\n'"$(take report)"
+speech_part="$image_part"$'\n'"$(take speech_off)"$'\n'"$(take speech_image)"$'\n'"$(take speech_failed)"$'\n'"$(take report)"
 speech_run() { # image there (1 or 0), free MB, build works (1 or 0)
     : > "$images/calls"
     echo "$2" > "$images/free"
@@ -395,8 +395,10 @@ speech_run() { # image there (1 or 0), free MB, build works (1 or 0)
     (( $1 )) || : > "$images/no-speech"
     IMAGES=$images PATH=$images/bin:$PATH BUILDS=$3 bash -euo pipefail -c "$speech_part"$'\n''
         mark() { echo m; }; build_image() { echo "build $1" >> "$IMAGES/calls"; (( BUILDS )); }
-        runuser() { sed -E "s/\"updatedAt.*\"unit\"/\"unit\"/"; }
-        service_user=svc status_file=x by_hand=0 pending=$IMAGES/pending
+        runuser() {
+            if [[ $4 == test ]]; then shift 3; "$@"; else sed -E "s/\"updatedAt.*\"unit\"/\"unit\"/"; fi
+        }
+        service_user=svc data_dir=$IMAGES status_file=x by_hand=0 pending=$IMAGES/pending
         image_room=",\"imageWaits\":{\"freeGb\":1,\"needGb\":9}"
         if speech_image dir 4 T; then echo goes on; else speech_failed; fi' 2>&1 || true
 }
@@ -408,6 +410,23 @@ check_step 'a build that fails leaves the one in use' 'goes on' "$(speech_run 1 
 speech_gone='{"state":"done","step":4,"total":4,"text":"Spracheingabe einrichten","share":1,"error":"Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren.","unit":true,"imageWaits":{"freeGb":1,"needGb":9}}'
 check_step 'a first one without room is missing, and the programs still wait for room' "$speech_gone" "$(speech_run 0 1000 1)"
 check_step 'the same after a build that failed' "$speech_gone" "$(speech_run 0 9000 0)"
+# Removed in the settings, speech input is not built again with the next update, and what an earlier one built goes.
+: > "$images/speech-off"
+for free in 1000 9000; do
+    check_step "speech input the user removed is not missing ($free MB free)" 'goes on' "$(speech_run 0 "$free" 1)"
+    check_step 'it is not built, and nothing else goes for it' 'image rm orbitbot-speech' \
+        "$(grep -E '^(build|image rm|image prune)' "$images/calls" || true)"
+done
+got=$(IMAGES=$images PATH=$images/bin:$PATH bash -euo pipefail -c "$speech_part"$'\n''
+    runuser() { if [[ $4 == test ]]; then shift 3; "$@"; else cat; fi; }
+    service_user=svc data_dir=$IMAGES status_file=x by_hand=0 pending=$IMAGES/pending image_room=
+    speech_failed' 2>&1 || true)
+if [[ $got == *'"state":"done"'*'"text":"Fertig"'*'"error":""'* ]]; then
+    pass 'install-server: a setup that was cut off does not miss it either'
+else
+    fail "install-server: a setup that was cut off must not miss it either: $got"
+fi
+rm "$images/speech-off"
 cache_after() { # built, free MB
     : > "$images/calls"
     echo "$2" > "$images/free"
@@ -425,18 +444,21 @@ check_step 'the oldest removes by age' \
     "$capped"$'\nbuilder prune -af --keep-storage 6GB\nbuilder prune -f --filter until=48h' "$(cache_after 1 40000)"
 rm "$images/old" "$images/ancient"
 
-# apt only warns about a list that did not load; here that is an error, but not for good.
+# apt only warns about a list that did not load; here that is an error, but not for good. Like the real one, this
+# apt knows two modes and refuses any other word. $LASTING: what it ends with in the mode `persistent`.
 cat > "$net/bin/apt-get" <<'SH'
 #!/bin/sh
 echo "$*" >> "$LOG"
-case "$*" in *Error-Mode=any*) exit 100 ;; esac
+case "$*" in *"Error-Mode=persistent "*) exit "$LASTING" ;; esac
+exit 100
 SH
-LOG=$net/apt PATH=$net/bin:$PATH bash -euo pipefail -c "$(take apt_update)"$'\napt_update'
-if [[ $(grep -c 'Error-Mode=any .*Timeout=30.* update$' "$net/apt") == 6 && $(tail -n 1 "$net/apt") == *'Error-Mode=persistent-failure '* ]]; then
-    pass 'install-server: a package list that did not load is tried again'
-else
-    fail "install-server: a package list that did not load must be tried again: $(cat "$net/apt")"
-fi
+lists() { # the end in the mode `persistent`
+    : > "$net/apt"
+    LASTING=$1 LOG=$net/apt PATH=$net/bin:$PATH bash -euo pipefail -c "$(take apt_update)"$'\napt_update; echo goes on' 2>/dev/null || true
+    echo "$(grep -c 'Error-Mode=any .*Timeout=30.* update$' "$net/apt") $(grep -c 'Error-Mode=persistent .* update$' "$net/apt") $(wc -l < "$net/apt" | tr -d ' ')"
+}
+check_step 'a package list that did not load is tried again, then a warning is enough' $'goes on\n6 1 7' "$(lists 0)"
+check_step 'a package list that is gone for good does not stop the setup' $'goes on\n6 24 30' "$(lists 100)"
 
 # An apt that was cut off refuses everything until dpkg finished it: also before the background part.
 cut=$work/cut
@@ -456,7 +478,7 @@ mkdir -p "$ended/bin"
 printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$ended/bin/runuser"
 printf '#!/bin/sh\necho "$SYSTEM"\n' > "$ended/bin/systemctl"
 chmod +x "$ended/bin/"*
-ends="$(take report)"$'\n'"$(take reported)"$'\n'"$(take speech_failed)"$'\n'"$(take give_up)"$'\n'"$(take setup_stopped)"
+ends="data_dir=$ended"$'\n'"$(take report)"$'\n'"$(take reported)"$'\n'"$(take speech_off)"$'\n'"$(take speech_failed)"$'\n'"$(take give_up)"$'\n'"$(take setup_stopped)"
 # How the unit ended, the state in the file, whether the server shuts down -> the state after it.
 for case in 'success running running failed' 'exit-code running running failed' 'success ready running done' \
     'signal running running running' 'oom-kill running running running' 'success running stopping running' \

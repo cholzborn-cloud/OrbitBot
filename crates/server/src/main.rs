@@ -443,6 +443,9 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
 
+    // Before the installer goes on with its long part: it reads the file.
+    app.note_speech_off();
+
     // A fresh server installs Docker and the programs in the background after starting:
     // pick them up as soon as each stage finishes, even if nobody watches the setup.
     {

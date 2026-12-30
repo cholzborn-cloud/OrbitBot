@@ -165,6 +165,8 @@ and a model can be deleted again. Without one, Apple's recognition does it (macO
 be available for on-device recognition); set it up as well, then it steps in when a model fails. Say a sentence under
 **Try it** to hear how well it works for you. See [ADR 52](adr/0052-speech-models-on-the-mac.md).
 
+If you remove dictation from the server, an update does not install it again.
+
 #### Build the app yourself
 
 To build the app yourself from a clean checkout on the Mac, install the Tauri CLI with `cargo install tauri-cli --locked`.
