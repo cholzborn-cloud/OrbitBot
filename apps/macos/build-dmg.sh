@@ -107,8 +107,10 @@ resources += sys.argv[2:]
 print(json.dumps({"bundle": {"resources": resources}}))' "$x86_64" "${licences[@]}" ${mac_server:+"$mac_server"})
 set -- "$@" --config "$config"
 ./fetch-cua-driver.sh
-# Panic messages name source files: without this the app carries the builder's home folder.
-CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/build$'\x1f'--remap-path-prefix=${dir%/apps/macos}=/build/orbitbot \
+# Panic messages name source files: without this the app carries the builder's home folder. The speech models' C and
+# C++ code names its files as well.
+CFLAGS_aarch64_apple_darwin=-ffile-prefix-map=$HOME=/build CXXFLAGS_aarch64_apple_darwin=-ffile-prefix-map=$HOME=/build \
+  CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=$HOME=/build$'\x1f'--remap-path-prefix=${dir%/apps/macos}=/build/orbitbot \
   cargo tauri build "$@" -- --locked
 app=$target/release/bundle/macos/OrbitBot.app
 check_private "$app"
