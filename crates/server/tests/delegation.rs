@@ -1433,10 +1433,11 @@ fn say_is_stored_masked_and_not_part_of_the_key() {
             .iter()
             .any(|m| m.to_string().contains(secret))
     );
-    // Another sentence for the same job is the same ask (see the retry test), and 200 characters is the limit.
+    // Another sentence for the same job is the same ask (see the retry test), and 400 characters is the limit,
+    // with "…" where it was cut.
     server.send_text(
         &a,
-        &format!("job:asksay:{}:Bea:reply:lang", "x".repeat(300)),
+        &format!("job:asksay:{}:Bea:reply:lang", "x".repeat(500)),
     );
     server.wait_idle(&a);
     let all = wait_settled(&server, Duration::from_secs(10));
@@ -1444,7 +1445,10 @@ fn say_is_stored_masked_and_not_part_of_the_key() {
         .iter()
         .find(|d| d["brief"].as_str().unwrap().contains("lang"))
         .unwrap();
-    assert_eq!(long["say"].as_str().unwrap().chars().count(), 200);
+    assert_eq!(
+        long["say"].as_str().unwrap(),
+        format!("{}…", "x".repeat(400))
+    );
 }
 
 #[test]
