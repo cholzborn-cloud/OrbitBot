@@ -83,17 +83,26 @@ const linkHtml = (href, label) => `<a class="markdown__link" data-slot="markdown
 // File paths in `inline code` become a soft chip: file icon and the bold file name (the folder is only in the tooltip); a press copies the path.
 const ABS_PATH = /^(?:~\/|\/)[^\n]+$/;
 const ROOTS = 'Users|home|opt|etc|var|tmp|Volumes|Library|Applications|root|srv|mnt|workspace|workspaces|orbitbot';
+// What a name in plain text may hold besides marks: ASCII word characters, Latin letters ("Prüfung", "Größe") and the combining
+// marks of a decomposed umlaut, as the Mac writes file names. Needs the "u" flag. Other scripts stay a word boundary.
+const NAME = '\\w\\p{Script=Latin}\\p{M}';
+const NAME_BEFORE = new RegExp(`[${NAME}@/.~:#$%&=+-]`, 'u');
 // Absolute / home paths in plain text, any depth, with or without an extension; a space or a closing mark ends a path.
-const SEGMENT = '/\\.?[\\w@+%-]+(?:\\.[\\w@+%-]+)*';
-const BARE_PATH = new RegExp(`^(?:~|/(?:${ROOTS}))(?:${SEGMENT})+/?(?::\\d+(?::\\d+)?)?(?=$|[\\s,;!?)\\]"']|\\.(?:\\s|$))`);
+const SEGMENT = `/\\.?[${NAME}@+%-]+(?:\\.[${NAME}@+%-]+)*`;
+const BARE_PATH = new RegExp(`^(?:~|/(?:${ROOTS}))(?:${SEGMENT})+/?(?::\\d+(?::\\d+)?)?(?=$|[\\s,;!?)\\]"']|\\.(?:\\s|$))`, 'u');
 // File names with a common extension in plain text (chat.js, README.md, src/lib.rs:12). Product names (Node.js) are not files.
 const EXTENSIONS = 'js|mjs|cjs|jsx|ts|tsx|css|scss|html|json|jsonc|md|mdx|toml|yaml|yml|rs|py|rb|go|sh|zsh|swift|kt|java|cpp|txt|log|csv|sql|plist|lock|png|jpe?g|gif|webp|svg|pdf|xml';
-const FILE_NAME = new RegExp(`(?:(?:\\.{1,2}/)?[\\w@+-][\\w@.+-]*/)*[\\w@+-][\\w@+-]*(?:\\.[\\w@+-]+)*\\.(?:${EXTENSIONS})(?::\\d+(?::\\d+)?)?(?!\\.?[\\w@/-])`, 'y');
+const FILE_NAME = new RegExp(`(?:(?:\\.{1,2}/)?[${NAME}@+-][${NAME}@.+-]*/)*[${NAME}@+-][${NAME}@+-]*(?:\\.[${NAME}@+-]+)*\\.(?:${EXTENSIONS})(?::\\d+(?::\\d+)?)?(?!\\.?[${NAME}@/-])`, 'uy');
 const PRODUCT = /^(?:node|vue|next|nuxt|three|d3|react|express|alpine|ember|backbone|chart|p5|socket|angular|dojo|ext|moment|knockout)\.js$/i;
 // Inline code that is a shell command, not a path: a known command word, a flag, a pipe or redirect, a "$ " prompt.
 const COMMAND = /^\$\s|^(?:cd|ls|cat|rm|cp|mv|mkdir|touch|open|git|npm|npx|cargo|brew|sudo|curl|ssh|scp|node|python3?|bash|sh|make|tar|grep|find|echo|chmod|kill|pkill|killall|docker|tauri|rustup|systemctl|launchctl|swift|xcodebuild|botctl)\s|\s--?[A-Za-z]|\s(?:\|\||&&|[|;>])\s|\$\(/;
 export const looksLikeCommand = code => COMMAND.test(code);
 const FILE_PATH = /^(?:(?:~|\.{1,2})?\/)?(?:[\w@.+-]+\/)+[\w@.+-]*(?::\d+(?::\d+)?)?$|^[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
+// In inline code a "/" alone does not make a path ("origin/main", "/compact", "1/2", "km/h"): it needs a start a path has, a
+// closing "/" or a file name with an ending. The chip shows only the last part, so anything else must stay whole.
+const ROOTED = new RegExp(`^(?:~/|\\.{1,2}/|/(?:${ROOTS}|usr|private|System)(?:/|$))`);
+const isPath = code => (FILE_PATH.test(code) || ABS_PATH.test(code))
+  && (!code.includes('/') || ROOTED.test(code) || code.endsWith('/') || /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(withoutLine(code)));
 const CHIP_ICONS = { image: /\.(png|jpe?g|gif|webp|heic|tiff?|svg)$/i, video: /\.(mp4|mov|m4v|webm)$/i, music: /\.(mp3|m4a|wav|aac|flac)$/i };
 const chipIcon = path => Object.keys(CHIP_ICONS).find(name => CHIP_ICONS[name].test(path)) || 'file';
 /** The path chip markup (data-path is what a press copies; the folder shows only in the tooltip). */
@@ -197,9 +206,9 @@ export function inlineMarkdown(text, options = {}) {
     if (char === '\\' && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!~>|$]/.test(text[i + 1])) { plain += text[i + 1]; i += 2; continue; }
     if (char === '`') {
       const end = text.indexOf('`', i + 1);
-      if (end > i + 1) { flush(); const code = text.slice(i + 1, end); out += paths && !COMMAND.test(code) && (FILE_PATH.test(code) || ABS_PATH.test(code)) && code.length < 200 ? pathChipHtml(code) : `<code class="markdown__inline-code">${esc(code)}</code>`; i = end + 1; continue; }
+      if (end > i + 1) { flush(); const code = text.slice(i + 1, end); out += paths && !COMMAND.test(code) && isPath(code) && code.length < 200 ? pathChipHtml(code) : `<code class="markdown__inline-code">${esc(code)}</code>`; i = end + 1; continue; }
     }
-    if (paths && word(char) && !/[\w@/.~:#$%&=+-]/.test(text[i - 1] || ' ')) {
+    if (paths && word(char) && !NAME_BEFORE.test(text[i - 1] || ' ')) {
       FILE_NAME.lastIndex = i;
       const file = FILE_NAME.exec(text);
       if (file && !PRODUCT.test(file[0]) && !/^[\d.]+$/.test(file[0])) { flush(); out += pathChipHtml(file[0]); i += file[0].length; continue; }
@@ -259,18 +268,40 @@ const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim().replace(/\\\|/g, '|'));
 const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 
-/** Nested <ul>/<ol> from flat items { depth, ordered, start, html, task }. */
+// An opening fence: the marks, the language, and what models add behind it ("{1,3}", title="app.js", a file name), which is
+// ignored. Other words behind it keep the line text.
+const FENCE = /^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s*\{[^{}`~]*\}|\s+(?:[\w-]+=(?:"[^"`~]*"|'[^'`~]*'|[^\s`~"'{}]+)|[^\s`~{}=]*\.[A-Za-z0-9]{1,8}))*\s*$/;
+/**
+ * The code block that opens at lines[i] → { code, language, closed, end } (end: the line after it), else null. It closes with at
+ * least as many of the same marks and nothing else; each code line loses at most the indent of the opening line.
+ */
+function readFence(lines, i) {
+  const open = FENCE.exec(lines[i]);
+  if (!open) return null;
+  const [, indent, marks, language] = open, close = new RegExp(`^\\s*${marks[0]}{${marks.length},}\\s*$`), margin = new RegExp(`^[ \\t]{0,${indent.length}}`);
+  const code = [];
+  let end = i + 1;
+  while (end < lines.length && !close.test(lines[end])) code.push(lines[end++].replace(margin, ''));
+  const closed = end < lines.length;
+  return { code: code.join('\n'), language, closed, end: closed ? end + 1 : end };
+}
+
+/** Nested <ul>/<ol> from flat items { depth, ordered, start, parts, task }; a part is Markdown text or the { html } of a code block. */
 function listHtml(items, inline) {
   let index = 0;
   const level = depth => {
     const first = items[index], ordered = first.ordered;
-    let html = '', tasks = false;
+    let html = '', tasks = false, expected = first.start, previous = null;
     while (index < items.length && items[index].depth >= depth) {
       const item = items[index];
       if (item.depth > depth) { html = html.replace(/<\/li>$/, ''); html += `${level(item.depth)}</li>`; continue; }
       if (item.ordered !== ordered) break;
       const box = item.task ? `<input type="checkbox" disabled${item.task === 'done' ? ' checked' : ''} aria-label="${item.task === 'done' ? t('Erledigt', 'Done') : t('Offen', 'Open')}"> ` : '';
-      html += `<li${item.task ? ' class="task-list-item"' : ''}>${box}${inline(item.text)}</li>`;
+      // A number that does not count on keeps its own ("3., 7., 12. Januar"); "1." on every line still counts up.
+      let value = '';
+      if (ordered && item.start !== expected && !(item.start === 1 && previous === 1)) { value = ` value="${item.start}"`; expected = item.start; }
+      expected++; previous = item.start;
+      html += `<li${value}${item.task ? ' class="task-list-item"' : ''}>${box}${item.parts.map(part => typeof part === 'string' ? inline(part) : part.html).join('')}</li>`;
       tasks ||= !!item.task;
       index++;
     }
@@ -289,6 +320,7 @@ function listHtml(items, inline) {
  */
 export function parseBlocks(text, options = {}) {
   const inline = value => inlineMarkdown(value, options);
+  const fenceHtml = ({ code, language }) => codeBlockHtml({ code, language, header: false, copy: options.copy !== false, prose: isText(code, language) });
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
   let paragraph = [];
@@ -296,16 +328,13 @@ export function parseBlocks(text, options = {}) {
   let paragraphStart = 0;
   const flush = () => { if (paragraph.length) add(paragraphStart, paragraphStart + paragraph.length, `<p>${inline(paragraph.join('\n'))}</p>`); paragraph = []; };
   for (let i = 0; i < lines.length;) {
-    const line = lines[i], start = i, fence = /^\s*(```|~~~)\s*([\w+#.-]*)\s*$/.exec(line);
+    const line = lines[i], start = i, fence = readFence(lines, i);
     if (fence) {
-      flush(); const code = []; i++;
-      while (i < lines.length && !new RegExp(`^\\s*${fence[1]}\\s*$`).test(lines[i])) code.push(lines[i++]);
-      const closed = i < lines.length;
-      if (closed) i++;
+      flush(); i = fence.end;
       // A finished ```mermaid flowchart is drawn; while it streams, and for other Mermaid kinds, it stays code.
-      const diagram = closed && options.diagrams !== false && fence[2].toLowerCase() === 'mermaid' ? mermaidSvg(code.join('\n')) : '';
+      const diagram = fence.closed && options.diagrams !== false && fence.language.toLowerCase() === 'mermaid' ? mermaidSvg(fence.code) : '';
       if (diagram) { add(start, i, `<div class="markdown__diagram" data-slot="markdown-diagram" tabindex="0">${diagram}</div>`); continue; }
-      add(start, i, codeBlockHtml({ code: code.join('\n'), language: fence[2], header: false, copy: options.copy !== false, prose: isText(code.join('\n'), fence[2]) })); continue;
+      add(start, i, fenceHtml(fence)); continue;
     }
     if (!line.trim()) { flush(); i++; continue; }
     // A block formula: "$$ … $$" (one or more lines) or "\[ … \]"; an unclosed one stays text until it is closed.
@@ -339,11 +368,17 @@ export function parseBlocks(text, options = {}) {
         const depth = next ? Math.min(2, Math.floor(next[1].replace(/\t/g, '  ').length / 2)) : 0;
         if (next && (/\d/.test(next[2]) === ordered || depth > 0)) {
           const task = /^\[([ xX])\]\s+(.*)$/.exec(next[3]);
-          items.push({ depth, ordered: /\d/.test(next[2]), start: /\d/.test(next[2]) ? parseInt(next[2], 10) : 1, text: task ? task[2] : next[3], task: task ? (task[1] === ' ' ? 'open' : 'done') : '' });
+          items.push({ depth, ordered: /\d/.test(next[2]), start: /\d/.test(next[2]) ? parseInt(next[2], 10) : 1, parts: [task ? task[2] : next[3]], task: task ? (task[1] === ' ' ? 'open' : 'done') : '' });
           i++;
-        } else if (!next && lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && items.length) {
-          items[items.length - 1].text += `\n${lines[i].trim()}`; i++;
-        } else break;
+          continue;
+        }
+        const indented = !next && items.length && /^\s{2,}\S/.test(lines[i]);
+        if (!indented) break;
+        const parts = items[items.length - 1].parts, block = readFence(lines, i);
+        if (block) { parts.push({ html: fenceHtml(block) }); i = block.end; continue; }
+        if (typeof parts[parts.length - 1] === 'string') parts[parts.length - 1] += `\n${lines[i].trim()}`;
+        else parts.push(lines[i].trim());
+        i++;
       }
       // Hard rule (maintainer, 2026-11-29): a lone "12. bis 23. Juli" is a sentence with a date, not a one-item list.
       if (ordered && items.length === 1 && !items[0].task) { i = start; if (!paragraph.length) paragraphStart = i; paragraph.push(lines[i++]); continue; }
@@ -378,8 +413,13 @@ function lastPiece(text) {
  */
 export function repairMarkdown(text) {
   const value = String(text || '');
-  const fences = value.match(/^\s*(```|~~~)/gm) || [];
-  if (fences.length % 2) return value; // an open fence renders to the end by itself
+  const lines = value.split('\n');
+  for (let i = 0; i < lines.length;) {
+    const fence = readFence(lines, i);
+    // An open fence renders to the end by itself; an opening line that is still arriving is left alone.
+    if (fence ? !fence.closed : i === lines.length - 1 && /^\s*(```|~~~)/.test(lines[i])) return value;
+    i = fence ? fence.end : i + 1;
+  }
   const lastBreak = value.lastIndexOf('\n\n');
   const head = value.slice(0, lastBreak + 1);
   const tail = value.slice(lastBreak + 1).replace(/\[([^\]]*)\]\([^)\s]*$/, '$1').replace(/\[([^\]]*)$/, '$1');
@@ -525,12 +565,18 @@ export function createMarkdown(options = {}) {
   };
 }
 
-/** Markdown as one plain line, for a list preview: no heading marks, emphasis, code ticks, list markers, quotes or link syntax. */
+// What plainPreview takes off the start of a line, with and without list numbers.
+const MARKER = /^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, NUMBERED_MARKER = /^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm;
+/**
+ * Markdown as one plain line, for a list preview: no heading marks, emphasis, code ticks, list markers, quotes or link syntax.
+ * A number at the start of a line goes only when the text counts from "1.": else it is likely a date ("31. Dezember").
+ */
 export function plainPreview(text) {
-  return mathAsText(String(text ?? ''))
+  const value = mathAsText(String(text ?? ''));
+  return value
     .replace(/```[^\n]*\n?/g, ' ')
     .replace(ANY_LINK, '$1')
-    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/^\s{0,3}1[.)]\s+/m.test(value) ? NUMBERED_MARKER : MARKER, '')
     .replace(/(\*\*|__|~~)(.+?)\1/g, '$2')
     .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,:;!?]|$)/g, '$1$2')
     .replace(/`([^`]*)`/g, '$1')

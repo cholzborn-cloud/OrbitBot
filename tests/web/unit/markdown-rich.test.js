@@ -175,3 +175,22 @@ describe('the file chip in a narrow bubble', () => {
     style.remove(); box.remove();
   });
 });
+
+describe('file names with umlauts', () => {
+  it.each(['NFC', 'NFD'])('chips the whole name (%s)', form => {
+    const n = text => text.normalize(form);
+    expect(chips(n('Ich habe Prüfung.pdf und Hausaufgaben_Größe.md.'))).toEqual([n('Prüfung.pdf'), n('Hausaufgaben_Größe.md')]);
+    expect(chips(n('Liegt in /Users/x/Schule/Übungen/Lösung.pdf jetzt'))).toEqual([n('/Users/x/Schule/Übungen/Lösung.pdf')]);
+  });
+  it('still starts a name after another script', () => { expect(chips('请打开README.md')).toEqual(['README.md']); });
+});
+
+describe('inline code with a slash', () => {
+  it.each(['origin/main', '/compact', '/api/bots', 'km/h', '1/2', 'application/json', '31/12/2026'])('keeps %s whole', code => {
+    expect(chips(`\`${code}\``)).toEqual([]);
+    expect(mount(`<p>${inlineMarkdown(`\`${code}\``)}</p>`).querySelector('code').textContent).toBe(code);
+  });
+  it.each(['src/main.rs:12', 'docs/api.md', '~/Projekte/a.md', '~/bin/tool', '/Users/me/x', '/Users/me/Mein Ordner/a.pdf', 'docs/adr/', '/orbitbot/workspace/features/'])('chips %s', code => {
+    expect(chips(`\`${code}\``)).toHaveLength(1);
+  });
+});

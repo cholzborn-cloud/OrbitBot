@@ -25,4 +25,8 @@ describe('plainPreview', () => {
     expect(plainPreview('')).toBe('');
     expect(plainPreview(undefined)).toBe('');
   });
+  it('keeps the number of a date, one line or several', () => {
+    expect(plainPreview('31. Dezember passt mir gut.')).toBe('31. Dezember passt mir gut.');
+    expect(plainPreview('3. Januar: A\n7. Januar: B')).toBe('3. Januar: A 7. Januar: B');
+  });
 });

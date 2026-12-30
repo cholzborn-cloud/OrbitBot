@@ -284,3 +284,59 @@ it('a chat link carries the site icon: a mark for known sites, a kept favicon wi
   expect(icons[2].querySelector('svg')).not.toBeNull();
   expect([...el.querySelectorAll('a.markdown__link')].map(link => link.textContent)).toEqual(['OrbitBot', 'Amazon', 'Example']);
 });
+
+describe('numbered lines keep their numbers', () => {
+  // The number each item shows: li.value is only the attribute, without it the browser counts on from the one before.
+  const values = text => [...mount(markdownHtml(text)).querySelectorAll('ol')].flatMap(list => {
+    let next = list.start;
+    return [...list.children].map(li => { const shown = li.value || next; next = shown + 1; return shown; });
+  });
+  it('shows dates as written, and counts a list of "1." on', () => {
+    expect(values('3. Januar: A\n7. Januar: B\n12. Januar: C')).toEqual([3, 7, 12]);
+    expect(values('31. Dezember: A\n1. Januar: B')).toEqual([31, 1]);
+    expect(values('3. a\n3. b')).toEqual([3, 3]);
+    expect(values('1. a\n1. b\n1. c')).toEqual([1, 2, 3]);
+    expect(mount(markdownHtml('1. a\n1. b')).querySelector('li[value]')).toBeNull();
+    expect(values('1. a\n   - x\n2. b\n5. c')).toEqual([1, 2, 5]);
+  });
+});
+
+describe('code blocks inside a list item', () => {
+  const code = 'def f():\n\n    return 1';
+  const source = '```py\n   def f():\n\n       return 1\n   ```';
+  it.each(['1. a:\n   ' + source + '\n2. b', '- a:\n   ' + source + '\n- b'])('shows the block with its indent and a copy button: %s', text => {
+    const el = mount(markdownHtml(text));
+    expect(el.querySelectorAll('li').length).toBe(2);
+    expect(el.querySelector('li .code-block code').textContent).toBe(code);
+    expect(el.querySelector('li .code-block .code-block__copy-button')).not.toBeNull();
+    expect(el.textContent).not.toContain('`');
+  });
+  it('keeps text after the block in the item, also while the fence is open', () => {
+    const el = mount(markdownHtml('- a\n  ```\n  x\n  ```\n  danach\n- b'));
+    const first = el.querySelector('li');
+    expect(first.querySelector('.code-block')).not.toBeNull();
+    expect(first.lastChild.textContent).toBe('danach');
+    const open = mount(markdownHtml(repairMarkdown('- a\n  ```\n  **x')));
+    expect(open.querySelector('li .code-block code').textContent).toBe('**x');
+  });
+});
+
+describe('fence lines with more than the language', () => {
+  it.each(['```js title="app.js"', '```js {1,3}', '```js src/app.js'])('%s stays one code block', fence => {
+    const el = mount(markdownHtml(`${fence}\nconst a = 1;\n\`\`\`\n\nDanach **wichtig**`));
+    expect(el.querySelectorAll('.code-block').length).toBe(1);
+    expect(el.querySelector('.code-block').dataset.language).toBe('js');
+    expect(el.querySelector('.code-block code').textContent).toBe('const a = 1;');
+    expect(el.querySelector('p strong').textContent).toBe('wichtig');
+  });
+  it('closes only with as many marks as opened', () => {
+    const el = mount(markdownHtml('````md\n```js\na\n```\n````\nx'));
+    expect(el.querySelectorAll('.code-block').length).toBe(1);
+    expect(el.querySelector('.code-block code').textContent).toBe('```js\na\n```');
+    expect(el.querySelector('p').textContent).toBe('x');
+    expect(repairMarkdown('````md\n```js\n**a')).toBe('````md\n```js\n**a');
+  });
+  it('loses no word of a line that only starts like a fence', () => {
+    expect(mount(markdownHtml('```Hallo schöne Welt')).textContent).toContain('Hallo schöne Welt');
+  });
+});
