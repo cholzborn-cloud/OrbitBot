@@ -11,6 +11,10 @@ use std::path::Path;
 
 pub const MAX_HITS: usize = 50;
 pub const HIT_CHARS: usize = 300;
+/// Characters shown before a match that lies further into a long line.
+const HIT_LEAD: usize = 80;
+/// Bytes of a printed line at which `search_script` cuts it.
+const MAC_LINE: usize = 1200;
 /// A memory file is read up to this size.
 pub const MAX_MEMORY_READ: usize = 200 * 1024;
 /// One read from the folder crosses the Mac bridge, which cuts its output at 64 KB. Longer notes
@@ -52,6 +56,9 @@ pub struct Hit {
     pub path: String,
     pub line: Option<usize>,
     pub text: String,
+    /// The Mac cut the line (`MAC_LINE`): only its start is shown, a window further in could end
+    /// in half of a secret. Not part of the answer.
+    pub cut: bool,
 }
 
 impl Hit {
@@ -154,12 +161,33 @@ fn heading_of(line: &str) -> Option<(usize, &str)> {
 }
 
 /// A hit's text as shown: the whole line masked first, then cut to `HIT_CHARS`.
-pub fn mask_and_clip(text: &str, mask: impl Fn(&str) -> String) -> String {
-    clip(&mask(text))
+pub fn mask_and_clip(hit: &Hit, query: &str, mask: impl Fn(&str) -> String) -> String {
+    let query = if hit.cut { "" } else { query };
+    clip_around(&mask(&hit.text), query)
 }
 
-fn clip(text: &str) -> String {
-    text.trim().chars().take(HIT_CHARS).collect()
+/// At most `HIT_CHARS` characters of `text`: its start, or, when the first match of `query`
+/// lies beyond that, "…" and the text from a little before it.
+fn clip_around(text: &str, query: &str) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let folded: Vec<char> = chars.iter().map(|&c| lower(c)).collect();
+    let first = spellings(query)
+        .iter()
+        .filter_map(|spelling| {
+            let needle: Vec<char> = spelling.chars().map(lower).collect();
+            let at = (!needle.is_empty())
+                .then(|| folded.windows(needle.len()).position(|w| w == needle))??;
+            Some((at, at + needle.len()))
+        })
+        .min();
+    match first {
+        Some((at, end)) if end > HIT_CHARS => std::iter::once('…')
+            .chain(chars[at.saturating_sub(HIT_LEAD)..].iter().copied())
+            .take(HIT_CHARS)
+            .collect(),
+        _ => chars.iter().take(HIT_CHARS).collect(),
+    }
 }
 
 /// Case-insensitive fixed-string search over `(name, text)` pairs: a hit for the name and one
@@ -173,6 +201,7 @@ pub fn search_texts(files: &[(&str, &str)], query: &str) -> (Vec<Hit>, bool) {
                 path: (*name).into(),
                 line: None,
                 text: String::new(),
+                cut: false,
             });
         }
     }
@@ -182,7 +211,8 @@ pub fn search_texts(files: &[(&str, &str)], query: &str) -> (Vec<Hit>, bool) {
                 hits.push(Hit {
                     path: (*name).into(),
                     line: Some(index + 1),
-                    text: clip(line),
+                    text: clip_around(line, query),
+                    cut: false,
                 });
             }
         }
@@ -349,7 +379,7 @@ pub fn search_script(query: &str) -> String {
          g=$(LC_ALL=en_US.UTF-8 grep -rnIiF --include='*.[mM][dD]' --exclude-dir=.obsidian --exclude-dir=.git --exclude-dir=.trash --exclude-dir={BACKUP_FOLDER}{words} . 2>/dev/null)\n\
          gr=$?\n\
          if [ \"$gr\" -ge 2 ] && [ -z \"$g\" ]; then exit 97; fi\n\
-         if [ -n \"$g\" ]; then printf '%s\\n' \"$g\" | head -n {} | cut -c1-1200 | sed 's/^\\.\\///;s/^/L:/'; fi\n\
+         if [ -n \"$g\" ]; then printf '%s\\n' \"$g\" | head -n {} | cut -c1-{MAC_LINE} | sed 's/^\\.\\///;s/^/L:/'; fi\n\
          exit 0\n",
         MAX_NAME_HITS + 1,
         MAX_HITS - MAX_NAME_HITS + 1,
@@ -712,10 +742,12 @@ pub fn parse_search_output(stdout: &str) -> Vec<Hit> {
                 path: path.into(),
                 line: None,
                 text: String::new(),
+                cut: false,
             });
         } else if let Some(rest) = row.strip_prefix("L:")
-            && let Some(hit) = split_line_hit(rest)
+            && let Some(mut hit) = split_line_hit(rest)
         {
+            hit.cut = row.len() >= MAC_LINE;
             lines.push(hit);
         }
     }
@@ -737,6 +769,7 @@ fn split_line_hit(row: &str) -> Option<Hit> {
                 path: row[..colon].into(),
                 line: rest[..digits].parse().ok(),
                 text: rest[digits + 1..].to_string(),
+                cut: false,
             });
         }
         from = colon + 1;
@@ -914,12 +947,14 @@ mod tests {
                 Hit {
                     path: "MEMORY.md".into(),
                     line: Some(2),
-                    text: "Der Hund heißt Rex".into()
+                    text: "Der Hund heißt Rex".into(),
+                    cut: false,
                 },
                 Hit {
                     path: "USER.md".into(),
                     line: Some(2),
-                    text: "sie mag HUND und Katze".into()
+                    text: "sie mag HUND und Katze".into(),
+                    cut: false,
                 },
             ]
         );
@@ -932,6 +967,63 @@ mod tests {
         let many = "treffer\n".repeat(80);
         let (hits, more) = search_texts(&[("MEMORY.md", &many)], "treffer");
         assert_eq!((hits.len(), more), (MAX_HITS, true));
+    }
+
+    #[test]
+    fn a_match_far_into_a_long_line_is_in_the_shown_text() {
+        let filler = "Füße und Öl. ".repeat(50);
+        for (line, query) in [
+            (format!("{filler}Zahnarzt Müller am Montag"), "zahnarzt"),
+            (
+                format!("{filler}{filler}{filler}Zahnarzt Müller"),
+                "Mu\u{308}ller",
+            ),
+        ] {
+            let hit = Hit {
+                path: "n.md".into(),
+                line: Some(1),
+                text: line,
+                cut: false,
+            };
+            let shown = mask_and_clip(&hit, query, str::to_string);
+            assert!(
+                shown.starts_with('…') && shown.contains("Müller"),
+                "{shown}"
+            );
+            assert!(shown.chars().count() <= HIT_CHARS);
+            // Clipping again changes nothing.
+            let again = Hit {
+                text: shown.clone(),
+                ..hit
+            };
+            assert_eq!(mask_and_clip(&again, query, str::to_string), shown);
+        }
+        let memory = format!("{filler}Zahnarzt");
+        let hit = &search_texts(&[("MEMORY.md", &memory)], "zahnarzt").0[0];
+        assert!(hit.text.ends_with("Zahnarzt"), "{}", hit.text);
+    }
+
+    #[test]
+    fn the_window_around_a_match_shows_no_secret() {
+        let filler = "x".repeat(600);
+        let hit = Hit {
+            path: "n.md".into(),
+            line: Some(1),
+            text: format!("{filler} geheim123 Zahnarzt"),
+            cut: false,
+        };
+        let shown = mask_and_clip(&hit, "zahnarzt", |t| t.replace("geheim123", "••••••"));
+        assert!(shown.contains("•••••• Zahnarzt") && !shown.contains("geheim"));
+    }
+
+    /// The Mac cut this line: it keeps showing its start, the edge may hold half of a secret.
+    #[test]
+    fn a_line_the_mac_cut_shows_its_start() {
+        let row = format!("L:a.md:1:{}Zahnarzt{}", "x".repeat(600), "y".repeat(600));
+        let hit = &parse_search_output(&row)[0];
+        assert!(hit.cut);
+        let shown = mask_and_clip(hit, "zahnarzt", str::to_string);
+        assert_eq!(shown, "x".repeat(HIT_CHARS));
     }
 
     #[test]
@@ -971,12 +1063,14 @@ mod tests {
                 Hit {
                     path: "Zebra Liste.md".into(),
                     line: None,
-                    text: String::new()
+                    text: String::new(),
+                    cut: false,
                 },
                 Hit {
                     path: "Projekte/Plan.md".into(),
                     line: Some(2),
-                    text: "Der Zebra-Plan: 12:30 Uhr".into()
+                    text: "Der Zebra-Plan: 12:30 Uhr".into(),
+                    cut: false,
                 },
             ]
         );

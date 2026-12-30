@@ -7265,6 +7265,56 @@ impl App {
         self.reconcile_mission_hold(bot_id);
     }
 
+    /// "Gerade nicht" to a lesson (or nobody there) drops the lesson, not the job: the turn of the
+    /// direct chat that the lesson's pause cut off goes on with an event that says so. Asked while
+    /// the Orbi is still paused; a turn that goes on by itself gets none.
+    pub(crate) fn lesson_declined(self: &Arc<Self>, bot_id: &str) {
+        let turn = {
+            let state = self.state();
+            let Some(current) = state.get(bot_id).filter(|s| s.paused && s.pause_cut_run) else {
+                return;
+            };
+            let Some(turn) = current.taken.as_ref().filter(|turn| {
+                let order = order_of_continuation(turn);
+                matches!(
+                    turn.role.as_str(),
+                    "user" | "routine" | "event" | "reply" | "wake"
+                ) && !server_reminder(turn)
+                    // Queued again, or its continuation is there already.
+                    && !current.queue.iter().any(|queued| {
+                        queued.id == turn.id
+                            || order.is_some() && order_of_continuation(queued) == order
+                    })
+                    // Not begun, work for another Orbi or a routine: each goes on by itself.
+                    && (!current.popped || current.begun)
+                    && !current
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| run.taken_over && run.serving.is_some())
+                    && self.db.routine_of_message(turn.id).is_none()
+            }) else {
+                return;
+            };
+            turn.clone()
+        };
+        let text = format!(
+            "Das Vormachen hat nicht stattgefunden, {} kann es gerade nicht zeigen. Frag nicht noch einmal danach. Mach mit dem Auftrag auf anderem Weg weiter oder sag kurz, was fehlt. War das Vormachen selbst der ganze Auftrag, ist nichts mehr zu tun.",
+            self.user().nom()
+        );
+        let card = self.continuation_card(&turn);
+        let message =
+            self.db
+                .add_message(bot_id, "event", &text, card.as_ref(), false, Some("queued"));
+        if let Some(message) = message.report("queue a declined lesson") {
+            self.db
+                .inherit_outside(message.id, turn.id)
+                .report("keep where an order came from");
+            self.push_message(&message);
+            // Before words written while the lesson was open.
+            self.enqueue_at(message, true);
+        }
+    }
+
     /// `finish_takeover` for a teach session: its `[teach]` turn is the continuation, so no
     /// resume event is queued.
     pub fn finish_takeover_quiet(self: &Arc<Self>, bot_id: &str) {
@@ -7330,6 +7380,8 @@ impl App {
                         card["kind"] == "handoff"
                             && card["picked"].is_null()
                             && card["orderId"].is_null()
+                            // The end of a lesson answers only the lesson's own card.
+                            && (!quiet || card["question"] == crate::teach::CARD_TEXT)
                     })
             })
         {
@@ -8950,6 +9002,15 @@ impl App {
         let mut state = self.state();
         let s = state.entry(bot_id.to_owned()).or_default();
         set(&mut s.draining, &mut s.paused);
+    }
+
+    /// Tests in other modules: this turn left the queue and its program runs.
+    pub(crate) fn take_for_test(&self, turn: Message) {
+        let mut state = self.state();
+        let s = state.entry(turn.bot_id.clone()).or_default();
+        (s.popped, s.begun) = (true, true);
+        s.taken = Some(turn);
+        s.run = Some(tests::idle_run());
     }
 
     /// Tests in other modules: a turn of the user runs.
