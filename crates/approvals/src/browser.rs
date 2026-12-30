@@ -40,6 +40,16 @@ const WORDING: &[&str] = &[
     "confirm and pay",
     "kauf abschließen",
     "bestellung abschicken",
+    "jetzt zahlen",
+    "jetzt bestellen",
+    "bestellung aufgeben",
+    "bestellung absenden",
+    "bestellung abschließen",
+    "place your order",
+    "complete order",
+    "complete payment",
+    "submit order",
+    "submit payment",
 ];
 
 /// The `agent-browser` verbs that press something or run code. `find … click` is a `find`; `download`

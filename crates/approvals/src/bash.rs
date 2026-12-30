@@ -1588,15 +1588,53 @@ pub(super) fn names_paying_api(text: &str) -> bool {
         })
 }
 
-/// A `curl`/`wget` that writes to a service that moves money. Reading there (`-G` too) is free.
+/// The method in a group of short options of `curl` (`-sX POST`, `-sXPOST`): what stands behind the
+/// `X`. In `-HX-Foo: 1` the `X` belongs to the value of `-H`.
+fn grouped_method(token: &str) -> Option<&str> {
+    let group = token
+        .strip_prefix('-')
+        .filter(|group| !group.starts_with('-'))?;
+    let at = group.find(|ch| CURL_SHORT_VALUED.contains(ch))?;
+    group[at..].strip_prefix('X')
+}
+
+/// Whether `http`, `https` or `xh` writes: by its method, or without one by data behind the address
+/// (`charge=ch_1`, `amount:=5`, `file@a.json`). `limit==3` is a query and `Name:value` a header.
+fn httpie_writes(head: &str, rest: &[&str]) -> bool {
+    let words = operands(rest, valued_options(head));
+    let Some((first, fields)) = words.split_first() else {
+        return false;
+    };
+    if first.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return ["POST", "PUT", "PATCH"].contains(&first.to_ascii_uppercase().as_str());
+    }
+    rest.iter()
+        .any(|token| *token == "--raw" || token.starts_with("--raw="))
+        || fields.iter().any(|field| {
+            field.find([':', '=', '@']).is_some_and(|at| {
+                let sign = &field[at..];
+                sign.starts_with(":=") || !sign.starts_with(':') && !sign.starts_with("==")
+            })
+        })
+}
+
+/// A `curl`, `wget`, `http` or `xh` that writes to a service that moves money. Reading there (`-G`
+/// too) is free.
 fn pays_by_http(head: &str, rest: &[&str]) -> bool {
+    if matches!(head, "http" | "https" | "xh") {
+        return httpie_writes(head, rest) && names_paying_api(&rest.join(" "));
+    }
     let method = rest.iter().enumerate().find_map(|(at, token)| {
         let next = || rest.get(at + 1).copied().unwrap_or_default();
         match *token {
             "-X" | "--request" | "--method" => Some(next()),
             token => ["-X", "--request=", "--method="]
                 .iter()
-                .find_map(|flag| token.strip_prefix(flag)),
+                .find_map(|flag| token.strip_prefix(flag))
+                .or_else(|| {
+                    let method = grouped_method(token).filter(|_| head == "curl")?;
+                    Some(if method.is_empty() { next() } else { method })
+                }),
         }
     });
     let writes = match method {
@@ -2581,6 +2619,9 @@ fn classify_tokens(
     {
         return nested(&shell_line(&rest[at..]), depth, place, segment);
     }
+    if let Some(at) = starter_command(head, rest) {
+        return nested(&shell_line(&rest[at..]), depth, place, segment);
+    }
     if head == "printenv" {
         return vec![Hit::new(Credentials, segment)];
     }
@@ -2913,9 +2954,33 @@ const INERT: &[&str] = &[
     "echo", "printf", "true", "false", ":", "test", "[", "which", "type", "whereis", "man",
 ];
 
+/// Commands that only search: what stands after them is a pattern or a file (`xargs grep unlink`).
+const SEARCHES: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag"];
+
+/// Whether `word` is an option of a wrapper that takes the next word as its value: in `xargs -I rg
+/// rm rg` the first `rg` is no command.
+fn takes_next(word: &str) -> bool {
+    matches!(
+        word,
+        "-I" | "-J"
+            | "-n"
+            | "-P"
+            | "-L"
+            | "-s"
+            | "-d"
+            | "-E"
+            | "-a"
+            | "-u"
+            | "-k"
+            | "-g"
+            | "-o"
+            | "-f"
+    )
+}
+
 /// The hits of the command a wrapper (`timeout 5 …`, `xargs -I{} …`, `sudo -u root …`) runs. The
 /// option values in front of it are not known for every wrapper, so each word is tried as the
-/// start of the command, until one is a command that only prints.
+/// start of the command, until one is a command that only prints or searches.
 fn wrapped_hits(rest: &[&str], depth: usize, place: Place) -> Vec<Hit> {
     let mut extra = Vec::new();
     let mut elevated = false;
@@ -2930,6 +2995,15 @@ fn wrapped_hits(rest: &[&str], depth: usize, place: Place) -> Vec<Hit> {
         let name = token.rsplit('/').next().unwrap_or(token);
         if INERT.contains(&name) {
             return vec![];
+        }
+        // `rg --pre rm` runs a program on each file.
+        let runs = name == "rg"
+            && candidate
+                .iter()
+                .any(|word| *word == "--pre" || word.starts_with("--pre="));
+        let value = index > 0 && takes_next(rest[index - 1]);
+        if SEARCHES.contains(&name) && !runs && !value {
+            return extra;
         }
         // Another wrapper: every word after it is a candidate of this loop too, so it is not
         // judged again from here (that would be exponential). What it adds on its own is kept.
@@ -3117,6 +3191,26 @@ pub(super) fn secret_run_command<S: AsRef<str>>(rest: &[S]) -> Option<usize> {
         .map(AsRef::as_ref)
         .filter(|word| !word.starts_with('-'));
     (words.next() == Some("secret") && words.next() == Some("run")).then_some(end + 1)
+}
+
+/// Where the command starts that a tool runs with the keys or variables it sets (`doppler run --
+/// npm publish`, `aws-vault exec prod -- terraform destroy`, `cross-env CI=1 npm publish`).
+fn starter_command(head: &str, rest: &[&str]) -> Option<usize> {
+    if head == "cross-env" {
+        return rest
+            .iter()
+            .position(|word| !word.starts_with('-') && !assignment(word));
+    }
+    let runs: &[&str] = match head {
+        "doppler" | "op" | "infisical" | "dotenvx" => &["run"],
+        "aws-vault" | "chamber" => &["exec"],
+        "mise" => &["exec", "x"],
+        "dotenv" | "dotenv-cli" => &[],
+        _ => return None,
+    };
+    let end = rest.iter().position(|word| *word == "--")?;
+    let found = runs.is_empty() || rest[..end].iter().any(|word| runs.contains(word));
+    (found && end + 1 < rest.len()).then_some(end + 1)
 }
 
 /// The command a container tool runs inside a container (`docker exec db psql …`, `docker compose
