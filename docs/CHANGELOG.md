@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.17] (unreleased)
+
+### Fixed
+
+- A very long chat is summed up right after the answer, also when you write again within seconds. Before, it could keep
+  growing until you took a break
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

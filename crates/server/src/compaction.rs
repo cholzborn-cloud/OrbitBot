@@ -22,11 +22,15 @@ const BASE: i64 = 40_000;
 /// From here on a turn waits for a summary that runs already, at most `PATIENCE`. Otherwise somebody who
 /// writes quickly never gets one and stands in the middle of an answer at Claude Code's own (267,000).
 const PATIENT_FROM: i64 = 200_000;
-const PATIENCE: Duration = Duration::from_secs(45);
+/// One took 47 seconds with 430,000 tokens (*measured* 2026-12-30): to give up just before the end would
+/// make the user wait for nothing.
+const PATIENCE: Duration = Duration::from_secs(90);
 /// No summary runs longer.
 const LIMIT: Duration = Duration::from_secs(4 * 60);
 /// So long nobody wrote, by how many summaries in a row gave way to a turn: a quick talk does not
 /// begin and lose one after every answer. All within the hour the program keeps its cache.
+/// From `PATIENT_FROM` on it begins at once, the next message waits for it: else a quick talk grew from 274,000 to
+/// 430,000 tokens (*measured* 2026-12-30).
 const QUIET: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(60),
@@ -117,7 +121,14 @@ impl Mark {
             let ms = std::env::var("ORBITBOT_COMPACT_QUIET_MS").ok()?;
             ms.parse().ok().map(Duration::from_millis)
         });
-        test.unwrap_or(QUIET[self.gave_way.min(QUIET.len() - 1)])
+        test.unwrap_or_else(|| self.pause())
+    }
+
+    fn pause(&self) -> Duration {
+        if self.tokens >= PATIENT_FROM {
+            return Duration::ZERO;
+        }
+        QUIET[self.gave_way.min(QUIET.len() - 1)]
     }
 
     /// Whether it is worth a summary, however long ago the last run was.

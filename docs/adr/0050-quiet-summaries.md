@@ -53,3 +53,9 @@ carry everything along, and it can look up the rest at any time.
 A session that begins a run above 250,000 tokens, or whose size is not known (from before 0.5.16), runs
 without the brake of Claude Code: otherwise the first message after the update waited for the summary
 (58 seconds with 810,000 tokens). It answers first and is summed up afterwards.
+
+## Note 2026-12-30: a quick talk
+
+The wait before a summary (15, 60, then 180 seconds) let a session from before 0.5.16 grow from 274,000 to 430,000
+tokens in 18 minutes: the next message always came first. From 200,000 on the summary begins at once, and the next
+message waits for it, at most 90 seconds instead of 45. One took 47 seconds.
