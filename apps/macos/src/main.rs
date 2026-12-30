@@ -15,6 +15,8 @@ mod native;
 mod origin;
 mod prefs;
 mod provision;
+mod speech_models;
+mod speech_worker;
 mod system;
 mod tray;
 mod update;
@@ -748,7 +750,7 @@ fn dictation_state(
     state: tauri::State<'_, AppState>,
 ) -> Result<Value, String> {
     guard(&webview, &state, "dictation_state")?;
-    Ok(dictation::state(dictation_removed(&state), app_language()))
+    Ok(dictation_now(&state))
 }
 
 #[tauri::command(async)]
@@ -761,7 +763,7 @@ fn dictation_install(
     if let Some(pane) = dictation::install(app_language())? {
         native::open_permission_settings(pane)?;
     }
-    Ok(dictation::state(false, app_language()))
+    Ok(dictation_now(&state))
 }
 
 /// Apple's model belongs to macOS: removing means OrbitBot does not use it any more.
@@ -772,7 +774,7 @@ fn dictation_remove(
 ) -> Result<Value, String> {
     guard(&webview, &state, "dictation_remove")?;
     update_prefs(&state, |prefs| prefs.dictation_off = true)?;
-    Ok(dictation::state(true, app_language()))
+    Ok(dictation_now(&state))
 }
 
 /// A recording of the chat as text. The audio stays on this Mac.
@@ -785,13 +787,67 @@ fn dictation_transcribe(
     lang: String,
 ) -> Result<Value, String> {
     guard(&webview, &state, "dictation_transcribe")?;
-    let heard = dictation::transcribe(&audio, &mime, &lang, dictation_removed(&state))?;
-    let mut answer = json!({ "text": heard.text });
-    if let Some(notice) = heard.notice {
-        answer["partial"] = json!(true);
-        answer["notice"] = json!(notice);
+    let engine = speech_models::find(&speech_model(&state))
+        .and_then(|model| Some((model, speech_store().ok()?.ready(model)?)));
+    dictation::transcribe(&audio, &mime, &lang, dictation_removed(&state), engine)
+}
+
+fn speech_model(state: &AppState) -> String {
+    state
+        .prefs
+        .lock()
+        .map_or_else(|_| String::new(), |prefs| prefs.speech_model.clone())
+}
+
+fn speech_store() -> Result<speech_models::Store, String> {
+    Ok(speech_models::Store::new(&connection::app_dir()?))
+}
+
+fn dictation_now(state: &AppState) -> Value {
+    let models = speech_store().map_or(json!([]), |store| store.list(&speech_model(state)));
+    dictation::state(dictation_removed(state), app_language(), models)
+}
+
+/// The downloadable speech models: `load`, `cancel`, `remove`, and `use` (`apple` is one to use, too).
+#[tauri::command(async)]
+fn dictation_model(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, AppState>,
+    id: String,
+    action: String,
+) -> Result<Value, String> {
+    guard(&webview, &state, "dictation_model")?;
+    let store = speech_store()?;
+    match (action.as_str(), speech_models::find(&id)) {
+        ("use", None) if id == "apple" => {
+            update_prefs(&state, |prefs| prefs.speech_model.clear())?;
+            speech_worker::stop(None);
+        }
+        ("use", Some(model)) if store.ready(model).is_some() => {
+            update_prefs(&state, |prefs| prefs.speech_model = id)?;
+        }
+        ("load", Some(model)) => {
+            if store.claim(model) {
+                std::thread::spawn(move || {
+                    // The first model is what the user wanted to dictate with; another one waits for "Use".
+                    let state = app.state::<AppState>();
+                    if store.load(model) && speech_model(&state).is_empty() {
+                        let _ = update_prefs(&state, |prefs| prefs.speech_model = id);
+                    }
+                });
+            }
+        }
+        ("cancel", Some(model)) => store.cancel(model),
+        ("remove", Some(model)) => {
+            store.remove(model)?;
+            if speech_model(&state) == id {
+                update_prefs(&state, |prefs| prefs.speech_model.clear())?;
+            }
+        }
+        _ => return Err("unknown".into()),
     }
-    Ok(answer)
+    Ok(dictation_now(&state))
 }
 
 fn mac_paused() -> bool {
@@ -1722,6 +1778,11 @@ fn main() {
         let _ = std::io::stdout().write_all(b"\n");
         return;
     }
+    // The helper process of a downloaded speech model: no window, no lock, nothing of the app.
+    if let Some(model) = std::env::var_os(speech_worker::MODEL_ENV) {
+        speech_worker::serve(std::path::Path::new(&model));
+        return;
+    }
     // One app at a time: a second copy only brings the running one to the front.
     match connection::app_dir().and_then(|dir| system::claim_instance(&dir.join("instance.lock"))) {
         Ok(true) => {}
@@ -1786,6 +1847,7 @@ fn main() {
             dictation_install,
             dictation_remove,
             dictation_transcribe,
+            dictation_model,
             mac_access_paused,
             set_mac_access_paused,
             drag_helper_done

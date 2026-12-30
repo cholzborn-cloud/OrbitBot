@@ -49,7 +49,7 @@ test('Diktieren: on the server or on this Mac, saved as the setting dictationOn'
     return route.fulfill({ response, json: { ...body, speech: true, can: { ...body.can, speech: true } } });
   });
   const errors = await start(page);
-  await settings(page, 'workspace');
+  await settings(page, 'dictation');
   const where = page.locator('#setting-dictation');
   await expect.poll(() => where.evaluate(element => element.value)).toBe('server');
   await where.locator('.select__trigger').click();

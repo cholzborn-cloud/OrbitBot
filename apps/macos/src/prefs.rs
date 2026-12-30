@@ -31,6 +31,8 @@ pub struct Prefs {
     pub automation: std::collections::BTreeMap<String, bool>,
     /// The user removed dictation on this Mac (`dictation.rs`).
     pub dictation_off: bool,
+    /// The downloaded speech model in use (`speech_models.rs`); empty: Apple's recognition.
+    pub speech_model: String,
     /// The figure of the main Orbi last seen: the menu bar shows it before and without a connection.
     pub menu_figure: String,
 }

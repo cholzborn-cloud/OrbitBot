@@ -26,7 +26,7 @@ AI programs real access to a computer.
   | Antigravity | Google account | Checked once with a real account |
 
 - To use the macOS app: a Mac with Apple silicon and macOS 13 or newer. The app is not notarized.
-- To build from source: Rust 1.90 or newer and a C compiler (Ubuntu: `build-essential`; Mac: `xcode-select --install`). Node is only needed for the development checks.
+- To build from source: Rust 1.90 or newer and a C compiler (Ubuntu: `build-essential`; Mac: `xcode-select --install`; the Mac app also needs [CMake](https://cmake.org) for its speech models). Node is only needed for the development checks.
 
 ## Install
 
@@ -156,9 +156,14 @@ and a second AI check looks at others, such as opening a file or changing what s
 
 #### Dictation
 
-Under **Settings → Mac and dictation** you choose where speech becomes text: **On the server** (the setup installs it there; if that
-failed, install it here) or **On this Mac** (macOS asks for the permission; the language must be available for on-device recognition). Then tap the
-microphone in the chat.
+In the Mac app, **Settings → Dictation** is where you choose where speech becomes text: **On the server** (the setup
+installs it there; if that failed, install it here) or **On this Mac**. In a browser only the server can do it. Then tap the microphone in the chat.
+
+On a Mac with an Apple chip you can download a speech model there: Parakeet Ultra (740 MB, recommended), Canary 180M Flash
+(218 MB) or Cohere Transcribe 2.0 (2.4 GB). Nothing is loaded before you click, a stopped download goes on where it was,
+and a model can be deleted again. Without one, Apple's recognition does it (macOS asks for the permission; the language must
+be available for on-device recognition); set it up as well, then it steps in when a model fails. Say a sentence under
+**Try it** to hear how well it works for you. See [ADR 52](adr/0052-speech-models-on-the-mac.md).
 
 #### Build the app yourself
 

@@ -18,6 +18,7 @@ import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } f
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
 import { dictationChoice, refreshMacDictation } from './core/dictation.js';
+import { dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
 import { frontMatterAsCode, markdownHtml } from './core/markdown.js';
@@ -38,13 +39,14 @@ const PAGES = [
     ['usage', t('Nutzung', 'Usage'), 'gauge'],
   ]],
   [t('System und Zugriff', 'System and access'), [
-    ['workspace', hasNative() ? t('Mac und Diktieren', 'Mac and dictation') : t('Diktieren', 'Dictation'), hasNative() ? 'desktop' : 'mic'],
+    ['workspace', hasNative() ? 'Mac' : t('Diktieren', 'Dictation'), hasNative() ? 'desktop' : 'mic'],
+    ...(hasNative() ? [['dictation', t('Diktieren', 'Dictation'), 'mic']] : []), // the speech models of this Mac (dictation-page.js)
     ['security', t('Freigaben', 'Approvals'), 'shield'],
     ['vault', t('Tresor', 'Vault'), 'lock'],
   ]],
 ];
 const TITLES = { profile: t('Profil', 'Profile'), ...Object.fromEntries(PAGES.flatMap(([, pages]) => pages.map(([id, title]) => [id, title]))) };
-/** The name of a page. "Mac und Diktieren" is only "Mac" where there is no dictation. */
+/** The name of a page. In a browser "Diktieren" is "Mac" where there is no dictation. */
 const pageName = page => (page === 'workspace' && !can('speech') ? 'Mac' : TITLES[page]);
 const pageIcon = (page, icon) => (page === 'workspace' && !can('speech') ? 'desktop' : icon);
 const HARNESS_COLOR = { claude: '--anbieter-claude-code', codex: '--anbieter-codex', cursor: '--anbieter-cursor', antigravity: '--anbieter-antigravity' };
@@ -247,6 +249,7 @@ export async function openSettings(page = 'general', anchor = null) {
   if (page === 'personalization') page = anchor === 'brain' ? 'knowledge' : 'profile';
   if (page === 'programs' && anchor === 'composio') page = 'providers';
   if (page === 'providers' && anchor === 'programs') { page = 'programs'; anchor = null; } // programs were a tab of Anbieter
+  if (page === 'workspace' && anchor === 'speech' && TITLES.dictation) page = 'dictation'; // in the Mac app a page of its own
   if (!TITLES[page]) page = 'general';
   const whatOpen = root.classList.contains('open');
   if (!whatOpen) previousFocus = document.activeElement;
@@ -256,6 +259,7 @@ export async function openSettings(page = 'general', anchor = null) {
   if ((page === 'providers' || page === 'programs') && (!whatOpen || currentPage !== page)) content.replaceChildren(); // fresh state on every visit
   if (page !== currentPage || !whatOpen) pageError = '';
   loadError = null;
+  if (page !== 'dictation') endTrial();
   currentPage = page;
   pendingAnchor = anchor;
   void root.offsetWidth; // the first open has just built the window: without this it would appear without its fade
@@ -302,6 +306,7 @@ export function closeSettings() {
   if (!root?.classList.contains('open')) return;
   scrollPositions.set(currentPage, scroller().scrollTop);
   root.classList.remove('open');
+  endTrial();
   readCurrent(); // what arrived behind the settings is seen now
   syncPermissionPolling();
   document.body.classList.remove('st-opened');
@@ -360,13 +365,14 @@ function render() {
     restoreScroll();
     return;
   }
-  const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, security: renderSecurity, vault: renderVault };
+  const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, dictation: () => dictationSection(store.get().serverState || {}), security: renderSecurity, vault: renderVault };
   const keep = keepFocus();
   painting = true; // the old field loses the focus here: that is no leaving
   runStepper?.destroy(); // ends a held button before its stepper goes
   runStepper = null;
   try { content.innerHTML = `${pageTitle(currentPage)}${pageError ? errorBand(pageError) : ''}${renderers[currentPage]()}`; } finally { painting = false; }
   applyCss(content);
+  if (currentPage === 'dictation') showProgress(content, cache.dictation);
   mountAll(content);
   hydrateRuns();
   for (const [selector, text] of [...drafts]) {
@@ -416,7 +422,7 @@ async function loadPage(page, sequence = loadSequence, quiet = false) {
   else if (page === 'knowledge') await loadSummary();
   else if (page === 'skills') await read('skills', 'skills');
   else if (page === 'usage') await loadUsage();
-  else if (page === 'workspace') { await loadDictation(); return; } // syncPermissionPolling already started the permission read
+  else if (page === 'workspace' || page === 'dictation') { await loadDictation(); return; } // syncPermissionPolling already started the permission read
   else if (page === 'security') {
     const before = cache.grants;
     const [, grants] = await Promise.all([read('rules', 'approval-rules'), listPurchaseGrants().catch(() => null)]);
@@ -443,15 +449,20 @@ async function loadNative(valid) {
   } catch {}
 }
 
+const listOpen = () => !!document.querySelector('.popover:not([data-exiting])');
+const onDictationPage = () => root?.classList.contains('open') && ['workspace', 'dictation'].includes(currentPage);
 /** Dictation on this Mac: its state, asked again while it installs. */
 let dictationTimer = 0;
 async function loadDictation() {
+  clearTimeout(dictationTimer);
   const state = await refreshMacDictation();
   cache.dictation = state;
   clearTimeout(dictationTimer);
-  if (!root?.classList.contains('open') || currentPage !== 'workspace') return;
-  render();
-  if (state?.state === 'installing') dictationTimer = setTimeout(loadDictation, 3000);
+  if (!onDictationPage()) return;
+  if (modelsBusy(state) && currentPage === 'dictation' && state.models.every(model => content.querySelector(`[data-model-row="${CSS.escape(model.id)}"][data-state="${model.state}"]`))) showProgress(content, state);
+  else if (listOpen()) { dictationTimer = setTimeout(loadDictation, 1000); return; } // not under an open list
+  else render();
+  if (modelsBusy(state) || state?.state === 'installing') dictationTimer = setTimeout(loadDictation, modelsBusy(state) ? 1000 : 3000);
 }
 
 // The last known Mac permissions survive a restart: the page shows them at once and only changes when a fresh read differs.
@@ -1279,7 +1290,7 @@ function showAbilities() {
   if (!entry) return;
   entry.title = pageName('workspace');
   entry.innerHTML = `${svg(pageIcon('workspace', hasNative() ? 'desktop' : 'mic'), 16)}<span>${esc(entry.title)}</span>`;
-  if (root.classList.contains('open') && ['general', 'workspace', 'security'].includes(currentPage) && !content.contains(document.activeElement)) render();
+  if (root.classList.contains('open') && ['general', 'workspace', 'dictation', 'security'].includes(currentPage) && !content.contains(document.activeElement)) render();
 }
 
 function renderWorkspace() {
@@ -1310,7 +1321,7 @@ function renderWorkspace() {
     + automation
     + `<button type="button" class="st-row" data-action="open-mac-plugins">${svg('plug', 16)}<span class="st-text"><b>${t('App-Rechte', 'App permissions')}</b><small>${t('Kalender, Kontakte und mehr findest du unter Plugins.', 'Calendar, contacts and more are under Plugins.')}</small></span>${svg('chevr', 16)}</button>`,
   ), 'mac-access') : '';
-  return native + (onThisMac() ? thisMacSection() : '') + dictationSection(state);
+  return native + (onThisMac() ? thisMacSection() : '') + (hasNative() ? '' : dictationSection(state));
 }
 
 /** Dictation on the server or on this Mac; with both, a choice. */
@@ -1322,6 +1333,8 @@ function dictationSection(state) {
   const chosen = !server ? 'mac' : macChosen ? 'mac' : !mac ? 'server' : dictationChoice() || (state.speech || mac.state !== 'ready' ? 'server' : 'mac');
   const choiceRow = server && (mac || macChosen) ? listRow({ title: t('Spracherkennung', 'Speech recognition'), end: choice('dictation', [['server', t('Auf dem Server', 'On the server')], ['mac', t('Auf diesem Mac', 'On this Mac')]], chosen, t('Spracherkennung', 'Speech recognition')) }) : '';
   const used = t('Tippe im Chat auf das Mikrofon, um zu diktieren.', 'Use the microphone in chat to dictate.');
+  const models = hasModels(mac) ? modelsHtml({ section, card, button }, mac, () => { if (onDictationPage()) render(); }, chosen === 'mac') : '';
+  if (chosen === 'mac' && models) return (choiceRow ? section('', card(choiceRow)) : '') + models;
   let row;
   if (chosen === 'server') {
     row = listRow({
@@ -1346,7 +1359,8 @@ function dictationSection(state) {
         : t('Läuft nur auf diesem Mac, nichts verlässt ihn.', 'Runs only on this Mac, nothing leaves it.'),
     });
   }
-  return section(t('Spracheingabe', 'Voice input'), card(choiceRow + row), 'speech');
+  // Also with the server in use the models are here to see: "Use" changes to this Mac.
+  return section(t('Spracheingabe', 'Voice input'), card(choiceRow + row), 'speech') + models;
 }
 
 function browserRow() {
@@ -1731,6 +1745,7 @@ async function onClick(event) {
   else if (action === 'open-mac-plugins') openSettings('providers', 'mac');
   else if (action === 'sec-toggle') toggleSection(event.target.closest('[data-action]').dataset.section);
   else if (action === 'own-add') pickOwn(event.target.closest('[data-action]').dataset.bot);
+  else if (action?.startsWith('dictation-')) await dictationAction(action, event.target.closest('[data-action]').dataset.model, { reload: loadDictation, chooseMac: () => updateSettings({ dictationOn: 'mac' }, null) });
   else if (action === 'mac-dictation-install') { await nativeInvoke('dictation_install'); await updateSettings({ dictationOn: 'mac' }, null); await loadDictation(); }
   else if (action === 'mac-dictation-remove') {
     if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
@@ -1756,7 +1771,7 @@ async function onClick(event) {
         store.set({ serverState: { ...store.get().serverState, speech: false } });
       } finally {
         speechBusy = false;
-        if (currentPage === 'workspace' && root?.classList.contains('open')) render();
+        if (onDictationPage()) render();
       }
     };
     if (!await confirmDialog({ run: dropSpeech, title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
@@ -1918,7 +1933,7 @@ async function installSpeech() {
     throw new Error(t('Diktieren wird noch installiert. Schau später erneut nach.', 'Dictation is still installing. Check again later.'));
   } finally {
     speechBusy = false;
-    if (currentPage === 'workspace' && root?.classList.contains('open')) render();
+    if (onDictationPage()) render();
   }
 }
 
@@ -1992,7 +2007,7 @@ onServerEvent(value => {
 });
 
 // The Mac's dictation changed (installed, or chosen in another place): the open page follows.
-window.addEventListener('orbit:dictation', () => { if (root?.classList.contains('open') && currentPage === 'workspace' && !content.contains(document.activeElement)) render(); });
+window.addEventListener('orbit:dictation', () => { if (onDictationPage() && !listOpen() && !content.contains(document.activeElement)) render(); });
 window.addEventListener('orbit:resync', () => followChange(currentPage, true));
 
 /** What another window (or an Orbi) changed shows on the open page: `changed` names the area, never its content. */
@@ -2018,7 +2033,7 @@ function followChange(page, all = false) {
 
 store.subscribe((state, previous) => {
   if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
-  if (state.serverState?.speech !== previous.serverState?.speech && currentPage === 'workspace' && root?.classList.contains('open')) render();
+  if (state.serverState?.speech !== previous.serverState?.speech && onDictationPage()) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
   if (state.bots !== previous.bots && currentPage === 'security') for (const bot of state.bots) {
     const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';

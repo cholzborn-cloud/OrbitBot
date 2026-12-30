@@ -1693,6 +1693,16 @@ static WEB_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/plugins.js"),
     ),
     (
+        "/assets/dictation-page.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../assets/dictation-page.css"),
+    ),
+    (
+        "/assets/dictation-page.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/dictation-page.js"),
+    ),
+    (
         "/assets/providers.css",
         "text/css; charset=utf-8",
         include_bytes!("../assets/providers.css"),

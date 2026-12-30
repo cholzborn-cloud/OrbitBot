@@ -29,6 +29,7 @@ const COMMANDS: &[&str] = &[
     "dictation_install",
     "dictation_remove",
     "dictation_transcribe",
+    "dictation_model",
     "mac_access_paused",
     "set_mac_access_paused",
     "connection_status",
