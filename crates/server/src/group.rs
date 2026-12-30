@@ -191,6 +191,54 @@ pub fn asks_everyone(text: &str) -> bool {
         })
 }
 
+/// The user wants more than one view on the same thing: "seid uneinig", "verschiedene Meinungen",
+/// "einer dafür, einer dagegen", "was meint ihr". Not a question about such views ("was war das beste
+/// Argument dagegen"): that has one answer.
+pub fn wants_views(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let any = |starts: &[&str]| {
+        words
+            .iter()
+            .any(|word| starts.iter().any(|start| word.starts_with(start)))
+    };
+    let is = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    // One side each: "einer dafür, einer dagegen", "one for it, one against".
+    let speakers = words
+        .iter()
+        .filter(|word| ["einer", "eine", "anderer", "andere", "one", "other"].contains(word));
+    let sides = is(&["dafür", "dafuer", "pro", "for"])
+        && (any(&["dageg"]) || is(&["contra", "kontra", "against"]));
+    // "Worüber habt ihr diskutiert?" asks for what was, not for a discussion.
+    let past = is(&["wir", "ich", "habt", "haben", "hattet", "we", "i", "did"]);
+    any(&["uneinig", "meinungen", "opinions"])
+        || any(&["meinung", "opinion"])
+            && any(&[
+                "verschied",
+                "untersch",
+                "mehrere",
+                "eure",
+                "different",
+                "several",
+            ])
+        || speakers.count() > 1 && sides
+        || !past
+            && is(&[
+                "diskutiert",
+                "streitet",
+                "debattiert",
+                "discuss",
+                "debate",
+                "disagree",
+            ])
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, ["meint" | "denkt", "ihr"]))
+}
+
 /// `@name` as a whole word, ignoring upper and lower case. Like the app (`core/mentions.js`), a
 /// letter, digit, `_` or `-` right after the name makes it a longer word (`@Brain-Team`), and a
 /// letter, digit, `_`, `-` or `@` right before the `@` means it is no mention. A dot that goes on
@@ -1456,6 +1504,70 @@ mod tests {
         assert!(!asks_everyone(
             "Wie geht ein runder Knopf? Das ist aber allerhand."
         ));
+    }
+
+    /// Why `App::answered_already` compares no words: these pairs of answers came at the same moment in a
+    /// real run (2026-12-30), and no comparison said that they answer the same.
+    #[test]
+    fn words_do_not_tell_that_two_answers_answer_the_same() {
+        let pairs = [
+            (
+                "wie lang geht der",
+                "2 Stunden 10, mit Pause also rund zweieinhalb Stunden für **Knives Out** einplanen.",
+                "2 Stunden und 10 Minuten. Fangt am besten bis 20 Uhr an, dann ist auch mit Snackpause gegen halb elf Schluss.",
+            ),
+            (
+                "welchn soll ich nehmen",
+                "Bleib beim Emil: „**M**ein **V**etter **E**mil **m**ampft **j**eden **S**amstag **u**nsere **N**udeln.“ 🍝 Den hast du schon mit allen Planeten dahinter, und er klingt wie ein ganz normaler Satz. Die drei Vampire fangen alle gleich an und gehen dann verschieden weiter, die verwechselst du in der Arbeit nur.",
+                "Bleib bei Emil: „Mein Vetter Emil mampft jeden Samstag unsere Nudeln.“ 🍝 Den kennst du schon, und die drei Vampirsätze klingen so ähnlich, dass du sie in der Arbeit leicht vermischst. Merk dir nur, dass Emil „mampft“ und nicht „isst“, sonst fehlt dir der Mars.",
+            ),
+            (
+                "schreib den nochma mit den planeten dahinter",
+                "**M**ein (Merkur) **V**etter (Venus) **E**mil (Erde) **m**ampft (Mars) **j**eden (Jupiter) **S**amstag (Saturn) **u**nsere (Uranus) **N**udeln (Neptun). 🍝",
+                "- **M**ein → **M**erkur\n- **V**etter → **V**enus\n- **E**mil → **E**rde\n- **m**ampft → **M**ars\n- **j**eden → **J**upiter\n- **S**amstag → **S**aturn\n- **u**nsere → **U**ranus\n- **N**udeln → **N**eptun 🍝",
+            ),
+            (
+                "was war das beste argument dagegn",
+                "Immer noch die Pflege, von Produkt und Architekt: Kümmert sich keiner fest um den Drucker, steht er nach der ersten verstopften Düse nur noch rum. Das Geld-Argument von Produkt aus der zweiten Runde ist auch gut, aber das klärt ihr einmal vor dem Kauf. Um die Pflege muss sich dagegen das ganze Jahr jemand kümmern, also legt am besten schon vor dem Kauf fest, wer den ersten Monat übernimmt.",
+                "Das Geld: Geht das ganze AG-Budget für den Drucker drauf, fehlt es danach für Motoren, Schrauben und Elektronik, und ihr druckt am Ende nur Figuren. Das hat sogar Coder überzeugt, obwohl Coder für den Kauf ist.\n\nVorhin hab ich noch die Pflege vorn gesehen, aber die löst ihr mit dem monatlichen Wechsel. Fehlendes Geld löst kein Plan, deshalb wiegt das für mich jetzt schwerer.",
+            ),
+        ];
+        let told = |(asked, first, second): &(&str, &str, &str)| {
+            takes_up(second, asked) || says_nothing_new(second, &[first], asked)
+        };
+        let told: Vec<bool> = pairs.iter().map(told).collect();
+        assert_eq!(told, [false; 4]);
+    }
+
+    #[test]
+    fn a_wish_for_several_views_is_seen() {
+        for text in [
+            "eigner 3d drucker für die ag oder teile drucken lassen? seid ruhig verschiedner meinung",
+            "Handy oder Laptop? Seid uneinig!",
+            "einer dafür einer dagegen: schuluniform",
+            "Einer ist dafür, ein anderer dagegen. Einer fängt an.",
+            "ich will verschiedene meinungen",
+            "Was ist eure Meinung?",
+            "was meint ihr, mac oder pc",
+            "Diskutiert das mal",
+            "One for it, one against it: school uniforms",
+            "Give me different opinions",
+        ] {
+            assert!(wants_views(text), "{text}");
+        }
+        for text in [
+            "was war das beste argument dagegn",
+            "Was spricht dafür und was dagegen?",
+            "welchn soll ich nehmen",
+            "wie lang geht der",
+            "schreib den nochma mit den planeten dahinter",
+            "worüber habt ihr diskutiert",
+            "ich bin anderer meinung, nimm den blauen",
+            "nö ich find eigner drucker cooler",
+            "What did we discuss?",
+        ] {
+            assert!(!wants_views(text), "{text}");
+        }
     }
 
     #[test]
