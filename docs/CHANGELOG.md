@@ -31,13 +31,11 @@
 - In light mode the words of a working Orbi, comments in the preview of a code file and the file icon in your own
   message are easier to read. The preview of a text file no longer colors words as if they were code
 - Settings on a narrow window: long German words such as "Bildschirmaufnahme" break at a syllable
-
 - Chat: when you add something to an order while other Orbis work on it, a note about what is still missing no longer
   appears in the chat as if it were the answer
-
 - Shopping: a card and the cart show what you pay for the article. A price per square metre or litre, or a price that
-  needs a voucher or a subscription, no longer takes its place
-
+  needs a voucher or a subscription, no longer takes its place. The price watch
+  does not take one for a drop either
 - Shopping: more cards have the picture of the product, also when the Orbi names its color or size. The logo of a shop or
   an empty stand-in picture is never shown as the product
 

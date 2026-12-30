@@ -632,9 +632,20 @@ pub fn parse_offer(html: &str, pages: &[&str], variant: Option<&str>) -> Option<
     }
     let mut products = Vec::new();
     blocks.iter().for_each(|b| products_in(b, &mut products));
+    // A price per square metre or with a voucher is no drop of the price.
+    let near = crate::product_price::near(html);
+    let priced = |products: &[&Value]| {
+        let mut page = serde_json::json!({ "near": near, "products": products });
+        crate::product_price::correct(&mut page);
+        page["products"].take()
+    };
     match main_product(&products, html, pages) {
-        Ok(Some(one)) => offer_of(one, &variant),
-        Ok(None) => blocks.iter().find_map(|b| offer_of(b, &variant)),
+        Ok(Some(one)) => offer_of(&priced(&[one]), &variant),
+        Ok(None) => blocks.iter().find_map(|block| {
+            let mut own = Vec::new();
+            products_in(block, &mut own);
+            offer_of(&priced(&own), &variant).or_else(|| offer_of(block, &variant))
+        }),
         Err(()) => None,
     }
 }
@@ -1043,6 +1054,32 @@ mod tests {
             error: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn a_base_price_or_a_voucher_price_is_no_drop() {
+        let page = |offer: &str, text: &str| {
+            format!(
+                r#"<title>Brett</title><script type="application/ld+json">{{"@type":"Product","name":"Brett","offers":{offer}}}</script><h1>Brett</h1>{text}<button>In den Warenkorb</button>"#
+            )
+        };
+        let cents = |html: &str| {
+            parse_offer(html, &["https://b.example/brett"], None)
+                .unwrap()
+                .cents
+        };
+        let board = page(
+            r#"{"price":"25","priceCurrency":"EUR"}"#,
+            "<p>25,00 € / m²</p><p>10,00 € / Pack</p>",
+        );
+        assert_eq!(cents(&board), Some(1000));
+        let voucher = page(
+            r#"{"price":"9.89","priceCurrency":"EUR"}"#,
+            "<p>10,99 €</p><p>-10% Extra-Rabatt aktivieren</p>",
+        );
+        assert_eq!(cents(&voucher), Some(1099));
+        let plain = page(r#"{"price":"9.89","priceCurrency":"EUR"}"#, "<p>9,89 €</p>");
+        assert_eq!(cents(&plain), Some(989));
     }
 
     #[test]
