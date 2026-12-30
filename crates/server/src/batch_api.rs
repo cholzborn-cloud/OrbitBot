@@ -105,8 +105,13 @@ impl Item {
     }
 }
 
+/// `n` is the item's number in the Orbi's list; 0 when the mistake is in the list as a whole.
 fn batch_error(n: usize, error: &BatchError) -> ApiError {
-    ApiError::bad(error.code(), format!("Punkt {n}: {error}"))
+    let text = match n {
+        0 => error.to_string(),
+        n => format!("Punkt {n}: {error}"),
+    };
+    ApiError::bad(error.code(), text)
 }
 
 /// A plugin argument that names a file to send along.

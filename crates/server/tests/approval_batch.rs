@@ -299,6 +299,8 @@ fn what_cannot_be_shown_or_bound_exactly_gets_no_card() {
     ]) {
         assert!(line.contains(word), "{word}: {out:?}");
     }
+    // A mistake of the whole list names no item.
+    assert!(!out[6].contains("Punkt"), "{out:?}");
     assert!(out[7].contains("Braucht keine Freigabe: ls"), "{out:?}");
     assert!(pending(&server, &a).is_empty());
 }
