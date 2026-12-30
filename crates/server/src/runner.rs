@@ -436,6 +436,8 @@ pub struct App {
     sends: Arc<std::sync::atomic::AtomicUsize>,
     /// Serializes user submissions with chat clears, including publication of their events.
     pub chat_ops: Mutex<()>,
+    /// One per group: see `answers_alone`.
+    group_answers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while a question card is checked and answered, so one card gets one answer.
     pub card_ops: std::sync::Mutex<()>,
     /// One writer of the batch cards at a time (ADR 34).
@@ -1180,6 +1182,7 @@ impl App {
             draft_ops: Mutex::default(),
             sends: Arc::default(),
             chat_ops: Mutex::default(),
+            group_answers: Mutex::default(),
             card_ops: Mutex::default(),
             batch_ops: Mutex::default(),
             settings_ops: Mutex::default(),
@@ -4690,9 +4693,14 @@ impl App {
                 self.wait_for_the_first(turn, || abort_rx.borrow().is_none())
                     .await;
             }
+            // Until its answer stands in the chat (`post_closing` below).
+            let _alone = match &turn {
+                Some(turn) => self.answers_alone(turn).await,
+                None => None,
+            };
             if let Some(turn) = &turn
                 && let Some(held) = &last_text
-                && let Some(check) = self.answered_already(turn, held)
+                && let Some(check) = self.answered_already(turn)
                 && let Some(session) = member_of
                     .as_ref()
                     .and_then(|g| self.db.group_member(g, &id))
@@ -6372,28 +6380,40 @@ impl App {
     }
 
     /// A member wants to answer a message to all: another one that is writing goes first, and when
-    /// it says the same once more, the member hears that, once (`answered_already`). The text it
-    /// wanted to send is kept (`withhold`). A second time it goes out.
-    pub async fn job_check(&self, bot_id: &str, text: &str) -> Option<String> {
+    /// that one answered, the member hears it, once, as the error (`answered_already`). The text it
+    /// wanted to send is kept (`withhold`). A second time it goes out. While the caller holds what
+    /// comes back, nobody else of the group answers (`answers_alone`).
+    pub async fn job_check(
+        &self,
+        bot_id: &str,
+        text: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
         let turn = self.with_run(bot_id, |run| run.turn);
-        let msg = self.db.message(turn)?;
-        self.one_answer_does(&msg)?;
+        let Some(msg) = self.db.message(turn) else {
+            return Ok(None);
+        };
+        if self.one_answer_does(&msg).is_none() {
+            return Ok(None);
+        }
         let goes_on = || {
             let state = self.state();
             let run = state.get(bot_id).and_then(|s| s.run.as_ref());
             run.is_some_and(|run| run.turn == turn && run.abort.borrow().is_none())
         };
         self.wait_for_the_first(&msg, goes_on).await;
+        let alone = self.answers_alone(&msg).await;
         if !goes_on() {
             self.withhold(turn, text);
-            return Some("Nicht gesendet: Dieser Turn ist schon zu Ende.".into());
+            return Err("Nicht gesendet: Dieser Turn ist schon zu Ende.".into());
         }
-        let check = self.answered_already(&msg, text)?;
-        let checked = self.with_run(bot_id, |run| std::mem::replace(&mut run.job_checked, true));
-        (!checked).then(|| {
-            self.withhold(turn, text);
-            check
-        })
+        let Some(check) = self.answered_already(&msg) else {
+            return Ok(alone);
+        };
+        if self.with_run(bot_id, |run| std::mem::replace(&mut run.job_checked, true)) {
+            return Ok(alone);
+        }
+        self.withhold(turn, text);
+        Err(check)
     }
 
     /// The user's messages were heard mid-turn: they get `heardAt` and the request, and the

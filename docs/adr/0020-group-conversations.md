@@ -112,3 +112,11 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
 - Changed 2026-12-25: if the lead stays silent in the turn in which it must answer, one more member gets that turn, then
   the group tells the user that it has no answer. The voice may stay silent instead of summing up when the whole result
   already stands in one message.
+- Changed 2026-12-30: a question that needs one answer gets one. The `409 job_check` of 2026-12-25 came only for a text that
+  shared words with the question or repeated the first answer. Short questions have no such words ("wie lang geht der",
+  "welchn soll ich nehmen"), so both members that started together answered, once with different verdicts. Now every
+  finished answer after the first is held back once, whatever it says. The member sends it again only if the first
+  answer is wrong, answers something else or waits for it; another taste is no reason. Looking and posting is one step per group,
+  so two that finish at the same moment do not both go out. The first answer goes out as fast as before. "Jeder von euch",
+  "seid uneinig" and "einer dafür, einer dagegen" are not held back at all. An answer that merely mentions the member whose text it
+  held back does not wake that member. The member decides, not the server, so a second answer stays possible.

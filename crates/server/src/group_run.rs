@@ -666,13 +666,19 @@ impl App {
                 continue;
             }
             // Somebody speaks of a member whose text nobody saw ("Sobald Orbi die Liste hat …"):
-            // that wakes it, too.
-            let kept = self.withheld(&bot.id, root).is_some();
+            // that wakes it, too. Not the answer its text was held back for: the member read that one.
+            let kept = self.withheld(&bot.id, root).map(|_| {
+                let own = turns.iter().filter(|t| t.bot_id == bot.id);
+                own.filter_map(|t| t.card.as_ref()?["withheldAt"].as_i64())
+                    .max()
+                    .unwrap_or(root)
+            });
             let calls: Vec<_> = unread
                 .iter()
                 .filter(|m| {
                     names_in(m, &bot) && !answered(m, &bot)
-                        || kept && crate::group::says_name(&m.text, &bot.name)
+                        || kept.is_some_and(|at| m.id > at)
+                            && crate::group::says_name(&m.text, &bot.name)
                 })
                 .collect();
             if !calls.is_empty() {
@@ -1461,8 +1467,14 @@ impl App {
         held.dedup();
         if !card["why"].is_null() && !held.is_empty() {
             let text = held.join("\n");
+            // Nobody asked for it in a reaction: one answer is there already.
+            let now = if matches!(why, Why::Others) {
+                "Schick ihn nur, wenn die Antwort der anderen sachlich falsch ist oder die Frage nicht beantwortet."
+            } else {
+                "Passt er noch, schick ihn jetzt."
+            };
             prompt.push_str(&format!(
-                "\n\nDein Text aus deiner letzten Runde wurde nicht gesendet, niemand hat ihn gesehen:\n<not_sent>\n{text}\n</not_sent>\nPasst er noch, schick ihn jetzt."
+                "\n\nDein Text aus deiner letzten Runde wurde nicht gesendet, niemand hat ihn gesehen:\n<not_sent>\n{text}\n</not_sent>\n{now}"
             ));
         }
         Some(prompt)
@@ -1500,7 +1512,8 @@ impl App {
         (super::may_be_silent(msg)
             && !more
             && is_users(&root)
-            && !crate::group::asks_everyone(&root.text))
+            && !crate::group::asks_everyone(&root.text)
+            && !crate::group::wants_views(&root.text))
         .then_some(root)
     }
 
@@ -1553,23 +1566,30 @@ impl App {
         }
     }
 
-    /// The finished `text` of a member says once more what another one just answered: it hears that
-    /// once and decides (`job_check`). Everything else goes out as it is. The server never asks
-    /// whose job an answer was: small models then dropped answers nobody else gave (2026-12-25).
-    pub(super) fn answered_already(&self, msg: &Message, text: &str) -> Option<String> {
+    /// Another member answered the message of the turn `msg` already: the member hears that once and
+    /// decides (`job_check`). Whether its own text says the same is not compared: to "wie lang geht der"
+    /// or "welchn soll ich nehmen" no word tells it, and both answers went out (2026-12-30). Nor does the
+    /// server ask whose job it was: small models then dropped answers nobody else gave (2026-12-25).
+    pub(super) fn answered_already(&self, msg: &Message) -> Option<String> {
         let root = self.one_answer_does(msg)?;
         let others = self.answers_of_others(&msg.bot_id, &root);
-        let said: Vec<&str> = others.iter().map(|(_, text)| text.as_str()).collect();
         let (name, answer) = others.last()?;
-        let twice = crate::group::takes_up(text, &root.text)
-            || crate::group::says_nothing_new(text, &said, &root.text);
-        twice.then(|| {
-            format!(
-                "Noch nicht gesendet: Auf „{}“ hat {name} gerade schon geantwortet: „{}“. Sagt dein Text dasselbe, beende den Turn jetzt nur mit dem Wort STILL. Fehlt dort etwas, widersprichst du oder geht es in deinem Text um etwas anderes, schick ihn noch einmal: Dann geht er sofort raus.",
-                crate::adapters::short(&root.text),
-                crate::adapters::short(answer)
-            )
-        })
+        Some(format!(
+            "Noch nicht gesendet: Auf „{}“ hat {name} gerade schon geantwortet: „{}“. Der Nutzer braucht darauf eine Antwort, nicht zwei. Beantwortet das seine Frage, beende den Turn jetzt nur mit dem Wort STILL. Andere Worte, ein anderer Geschmack, ein anderes Urteil oder ein zusätzlicher Tipp sind kein Grund für eine zweite. Schick deinen Text nur dann noch einmal, wenn die Antwort von {name} sachlich falsch ist, die Frage gar nicht beantwortet, auf dich wartet oder dein Text einen anderen Teil der Nachricht erledigt: Dann geht er sofort raus.",
+            crate::adapters::short(&root.text),
+            crate::adapters::short(answer)
+        ))
+    }
+
+    /// From the look whether somebody answered (`answered_already`) until the own answer stands in the
+    /// chat, one member of a group at a time: two that finish at the same moment would both see nothing.
+    pub(super) async fn answers_alone(
+        &self,
+        msg: &Message,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let group = self.one_answer_does(msg)?.group_id;
+        let turn = lock(&self.group_answers).entry(group).or_default().clone();
+        Some(turn.lock_owned().await)
     }
 
     /// `App::job_check` held this text back: it stays with the turn until the
@@ -1580,7 +1600,12 @@ impl App {
             return;
         };
         if let Some(mut card) = turn.card {
+            let said = card["groupId"].as_str().and_then(|group| {
+                let last = self.db.group_dialogue(group, i64::MAX, 1);
+                last.last().map(|m| m.id)
+            });
             card["withheld"] = json!(text);
+            card["withheldAt"] = json!(said);
             self.db
                 .set_card(turn.id, &card)
                 .report("keep a held-back group answer");
@@ -2350,7 +2375,7 @@ mod tests {
             bot_id: bots[1].id.clone(),
             ..own.clone()
         };
-        assert_eq!(app.answered_already(&of_milo, "Rom, Pisa, Bari"), None);
+        assert_eq!(app.answered_already(&of_milo), None);
         // Its text that the check held back is still owed, and cards need a bubble of its own.
         app.withhold(own.id, "Rom, Pisa, Bari");
         assert_eq!(
@@ -2465,34 +2490,99 @@ mod tests {
         assert!(collects(&app).is_empty());
     }
 
-    /// 2026-12-25: the finished schedule was refused with "that is not your job" and dropped. Only a
-    /// text that says once more what another member answered is asked about.
+    /// 2026-12-30: the first four are what two members really answered at the same moment. No word of the
+    /// second text stands in the question, so comparing them let it through.
     #[tokio::test]
-    async fn only_the_same_answer_again_is_held_back() {
+    async fn a_question_for_one_answer_gets_one_whatever_the_second_says() {
+        let real = [
+            (
+                "wie lang geht der",
+                "2 Stunden 10, mit Pause also rund zweieinhalb Stunden für **Knives Out** einplanen.",
+            ),
+            (
+                "welchn soll ich nehmen",
+                "Bleib beim Emil: „**M**ein **V**etter **E**mil **m**ampft **j**eden **S**amstag **u**nsere **N**udeln.“ 🍝 Den hast du schon mit allen Planeten dahinter.",
+            ),
+            (
+                "schreib den nochma mit den planeten dahinter",
+                "**M**ein (Merkur) **V**etter (Venus) **E**mil (Erde) **m**ampft (Mars) **j**eden (Jupiter) **S**amstag (Saturn) **u**nsere (Uranus) **N**udeln (Neptun). 🍝",
+            ),
+            (
+                "was war das beste argument dagegn",
+                "Immer noch die Pflege, von Zora und Architekt: Kümmert sich keiner fest um den Drucker, steht er nur noch rum.",
+            ),
+            ("Und was war nochmal der Termin?", "Samstag, 26. Dezember"),
+        ];
+        for (question, first) in real {
+            let app = test_app();
+            let (group, bots) = team(&app, &["Pino", "Zora", "Kuno"]);
+            let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+            let root = post(question);
+            app.state().clear();
+            let turns = app.db.group_turns(root);
+            let (pino, zora) = (&turns[0], &turns[1]);
+            // Nobody answered yet: it goes out at once.
+            assert_eq!(app.answered_already(zora), None);
+            app.post_group(&bots[0].id, &group, first, &[], Some("final"), Some(pino));
+            let said = app.answered_already(zora).unwrap();
+            assert!(said.contains("hat Pino gerade schon geantwortet"), "{said}");
+            assert!(said.contains("ein anderes Urteil"), "{said}");
+            // Its own answer holds nothing back.
+            assert_eq!(app.answered_already(pino), None);
+            // The first answer names Zora: that alone does not call for the text held back for it.
+            app.withhold(zora.id, "Das Geld wiegt schwerer.");
+            for turn in &turns {
+                app.db.set_status(turn.id, "done").unwrap();
+            }
+            app.next_group_round(pino, &RunEnd::default());
+            assert_eq!(app.db.group_turns(root).len(), turns.len(), "{question}");
+        }
+    }
+
+    /// Who wants several views gets them, also with an answer there.
+    #[tokio::test]
+    async fn views_the_user_wants_are_not_held_back() {
+        for text in [
+            "Jeder von euch: kaufen oder leihen?",
+            "Kaufen oder leihen? Seid ruhig verschiedner Meinung",
+            "Kaufen oder leihen, einer dafür einer dagegen",
+        ] {
+            let app = test_app();
+            let (group, bots) = team(&app, &["Pino", "Zora"]);
+            let root = app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+            app.state().clear();
+            let turns = app.db.group_turns(root);
+            let kind = Some("final");
+            app.post_group(&bots[0].id, &group, "Kaufen.", &[], kind, Some(&turns[0]));
+            assert_eq!(app.answered_already(&turns[1]), None, "{text}");
+            assert!(app.answers_alone(&turns[1]).await.is_none(), "{text}");
+        }
+    }
+
+    /// Two members that finish at the same moment: the second looks only once the first one's text
+    /// stands in the chat.
+    #[tokio::test]
+    async fn of_two_answers_at_the_same_moment_one_goes_first() {
         let app = test_app();
         let (group, bots) = team(&app, &["Pino", "Zora"]);
-        let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
-        let root = post("Und was war nochmal der Termin?");
+        let root = app
+            .post_to_group(&group, None, "wie lang geht der", None, &[])
+            .unwrap()
+            .id;
         app.state().clear();
         let turns = app.db.group_turns(root);
-        let zora = &turns[1];
-        assert_eq!(app.answered_already(zora, "Der Termin ist Samstag."), None);
-        app.post_group(
-            &bots[0].id,
-            &group,
-            "Samstag, 26. Dezember",
-            &[],
-            Some("final"),
-            Some(&turns[0]),
-        );
-        let plan = "Der Ablauf: 18 Uhr Ankommen, 19 Uhr Spiele, 21 Uhr Essen";
-        assert_eq!(app.answered_already(zora, plan), None);
-        for same in ["Der Termin ist Samstag.", "Samstag 🎲"] {
-            let said = app.answered_already(zora, same).unwrap();
-            assert!(said.contains("hat Pino gerade schon geantwortet"), "{said}");
-        }
-        // Its own answer holds nothing back.
-        assert_eq!(app.answered_already(&turns[0], "Samstag"), None);
+        let answer = async |at: usize| {
+            let _alone = app.answers_alone(&turns[at]).await;
+            if app.answered_already(&turns[at]).is_some() {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // files on their way
+            let (text, kind) = ("2 Stunden 10", Some("final"));
+            app.post_group(&bots[at].id, &group, text, &[], kind, Some(&turns[at]));
+            true
+        };
+        let (first, second) = tokio::join!(answer(0), answer(1));
+        assert!(first != second, "{first} {second}");
     }
 
     /// "Ich schaue nach …" is no answer while its Orbi still works: nobody stays silent for it.
@@ -2512,11 +2602,10 @@ mod tests {
         };
         app.db.set_status(pino.id, "running").unwrap();
         post("Ich schaue nach dem Termin.", "interim");
-        let same = "Der Termin ist Samstag um 9.";
-        assert_eq!(app.answered_already(zora, same), None);
+        assert_eq!(app.answered_already(zora), None);
         // Its result is one, also when it still works.
         post("Der Termin ist Samstag um 9 Uhr.", "final");
-        assert!(app.answered_already(zora, same).is_some());
+        assert!(app.answered_already(zora).is_some());
         // Without a result the text of a turn that is over is all there is.
         let root = app
             .post_to_group(&group, None, "Und wann ist der Umzug?", None, &[])
@@ -2533,10 +2622,7 @@ mod tests {
             Some(&turns[0]),
         );
         app.db.set_status(turns[0].id, "done").unwrap();
-        assert!(
-            app.answered_already(&turns[1], "Der Umzug ist Sonntag.")
-                .is_some()
-        );
+        assert!(app.answered_already(&turns[1]).is_some());
     }
 
     /// Every start and every pause looks at the newest discussion of each group: one that ended in

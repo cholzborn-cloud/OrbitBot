@@ -85,6 +85,7 @@ mod product_page;
 mod product_variants;
 mod programs;
 mod prompt;
+mod public_net;
 mod recordings;
 mod refresh;
 mod result_files;
@@ -6764,9 +6765,11 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
             json!({ "ok": true, "sent": false, "message": routine::broken::SAY_LEFT_OUT }),
         ));
     }
-    if let Some(check) = app.job_check(&me, &text).await {
-        return Err(ApiError::coded(StatusCode::CONFLICT, "job_check", check));
-    }
+    // Held until the text stands in the chat.
+    let _alone = app
+        .job_check(&me, &text)
+        .await
+        .map_err(|check| ApiError::coded(StatusCode::CONFLICT, "job_check", check))?;
     if app.refuses_question(&me, &text) {
         return Err(ApiError::bad(
             "question_needs_a_card",

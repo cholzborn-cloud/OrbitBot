@@ -341,8 +341,10 @@ part; one that needs the result of another stays silent first and gets a `due` t
 message wakes everyone. Members can remain silent or talk to each other in chronological
 order. Each speaker gets a visible bubble. A single addressed member becomes the voice,
 otherwise the first speaker does. The voice can sum up once, with the lead as fallback.
-A finished answer is shown; only one that repeats what another member just answered gets `409 job_check`,
-once (`App::answered_already`). That text stays with its turn
+A message to all gets one answer: when a member has given it, the next one that wants to answer gets `409 job_check`,
+once (`App::answered_already`); sent again its text goes out. From that look until the text stands in the chat, one member of
+a group answers at a time (`App::answers_alone`). This does not hold when the message asks every member
+(`group::asks_everyone`) or wants several views (`group::wants_views`). The text held back stays with its turn
 (`App::withhold`): the member's next turn is told that nobody saw it, and the server posts it when
 nobody else answers or another member asks for it.
 When nobody wrote anything, the lead has to answer; if it stays silent too, one more member is asked, then the

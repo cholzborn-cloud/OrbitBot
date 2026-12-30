@@ -8,12 +8,21 @@
   click, such as Parakeet Ultra (740 MB, recommended), and try it at once. Your recordings stay on the Mac, and Apple's
   recognition remains a choice without a download
 - An Orbi built a game or a web page? A click on its card opens it right in OrbitBot, ready to play, also from the **Library** on
-  the right and on the phone, with full screen, reload and download. The page runs sealed off: it cannot reach your login, your chats,
-  other files or the internet. High scores last until the page reloads or closes
+  the right and on the phone, with full screen, reload and download. The page runs sealed off: it cannot reach your login, your chats or
+  other files, and loads nothing from the internet. High scores last until the page reloads or closes
 
 ### Changed
 
 - The preview of an HTML file shows the running page instead of its source text
+- Shopping: an Orbi reads up to four shop pages at the same time. A shop that does not answer no longer holds up the others
+
+### Fixed
+
+- Shopping: a shop page that leads to a private or local address, for example your router, is turned away
+- Groups: a question that needs one answer gets one, also when two Orbis start at the same moment. If you want several
+  opinions, say so ("each of you", "disagree with each other", "one for it, one against it")
+- A very long chat is summed up right after the answer, also when you write again within seconds. Before, it could keep
+  growing until you took a break
 
 ## [0.5.16] - 2026-12-30
 

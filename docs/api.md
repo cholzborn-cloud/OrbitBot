@@ -1214,7 +1214,7 @@ Money moves only after "Erlauben" on the order's approval card (ADR 29 D2, D3, D
 treats an order as allowed without the card. Orbi routes (`botctl cart|order|parcel`), German errors:
 
 - `POST /api/orbi/products` `{pages: [...]}` (`botctl product URL…`) takes what the Orbi's browser read on shop pages
-  (`bin/botctl/product.js`) and answers with `{message}`: the hits of a search page, or price, shop, rating, offers and
+  (`bin/botctl/product.js`, several pages at once, public addresses only: [ADR 53](adr/0053-shop-pages-at-once.md)) and answers with `{message}`: the hits of a search page, or price, shop, rating, offers and
   data of product pages. The server remembers the pages for 24 hours and fills the items of a later `products` card from them
   by `url`: `price`, `was`, `shop`, `images` (up to 6), `kind`, `rating`, `reviews`, `stock`, `delivery`, `about`, `pros`, `cons`,
   `offers` (up to 8), `offerCount` and `details` (up to 20). While the Orbi has a browser, `POST /api/orbi/show` refuses a `products` card with
