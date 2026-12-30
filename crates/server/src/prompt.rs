@@ -567,7 +567,7 @@ Gemeinsame Datei über {user_acc}: {user_path}
                 "dein zweiter Rechner"
             },
             user_acc = user.acc(),
-            user_name = user.name().unwrap_or("Name nicht festgelegt"),
+            user_name = user.name().unwrap_or("Name unbekannt, schreib „du“ und nie „Nutzer“"),
             harness = bot.harness,
             job = bot.job.as_deref().unwrap_or("noch nicht festgelegt"),
             botctl = who.botctl,
@@ -2898,6 +2898,20 @@ mod tests {
         let core = include_str!("../../../share/prompts/CORE.md");
         assert!(core.contains("Was du nicht prüfen konntest, sagst du in einem Halbsatz"));
         assert!(!core.contains("steht nie in der Antwort"));
+    }
+
+    /// Nutzertest 2026-12-30: an Orbi gave in without a new reason, another one defended an idea the
+    /// user had thrown out, and two of a group named different winners. The two rules pull in
+    /// opposite directions, so both have to stay.
+    #[test]
+    fn an_objection_and_a_rejected_idea_have_their_own_rules() {
+        let core = include_str!("../../../share/prompts/CORE.md");
+        let rule = |start: &str| core.lines().find(|l| l.starts_with(start)).unwrap();
+        assert!(rule("- Verwirft {{USER}} eine Idee").contains("sofort etwas wirklich anderes"));
+        let objection = rule("- Widerspricht {{USER}} deiner Einschätzung");
+        assert!(objection.contains("neuen Grund") && objection.contains("deine Quelle"));
+        let group = include_str!("../../../share/prompts/modules/gruppenchat.md");
+        assert!(group.contains("gibt es ein Urteil"));
     }
 
     #[test]
