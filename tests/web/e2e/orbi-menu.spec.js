@@ -318,7 +318,10 @@ test('every row of the Orbi menu, its submenu and the group menu fits: no fixed 
   const submenu = page.locator('#orbisSubmenu');
   await expect(submenu).toBeVisible();
   expect(await cut(submenu)).toEqual([]);
-  await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
+  for (const layer of [submenu, page.locator('#orbisMenu')]) {
+    await page.keyboard.press('Escape');
+    await expect(layer).toBeHidden();
+  }
   await page.locator('#sidebar [aria-label^="Team"]').first().click({ button: 'right' });
   await expect(page.locator('#orbisMenu')).toBeVisible();
   expect(await cut(page.locator('#orbisMenu'))).toEqual([]);

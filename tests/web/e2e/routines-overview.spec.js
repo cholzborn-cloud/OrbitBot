@@ -209,7 +209,8 @@ for (const [language, words] of Object.entries({
       await request.put('/api/settings', { data: { language } });
       await pause(true);
       const routine = await (await request.post(`/api/bots/${other.id}/routines`, { data: { name: 'Runde', instruction: 'Los', cron: '15 9 * * 1-5', groupId: group.id } })).json();
-      await page.reload();
+      // The page loads itself again when the language changes, and WebKit ends the reload that comes in its way.
+      await expect(() => page.reload()).toPass();
       await expect(page.locator('#connection')).toHaveText(/Live/);
       await page.keyboard.press('ControlOrMeta+k');
       await page.locator('#globalSearchInput').fill(words.all);

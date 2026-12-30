@@ -215,6 +215,7 @@ export function openContextMenu(anchor, options = {}) {
   const itemOf = row => entryOf(row)?.item;
 
   function openSub(level, row, keyboard) {
+    clearTimeout(level.timer); // a click was faster than the hover: that one must not open it again after an Escape
     if (level.sub?.row === row) { if (keyboard) enter(level.sub.level); return; }
     delete level.entry.el.dataset.entering; // an immediate submenu measures the parent's real, unscaled box
     closeSub(level);
