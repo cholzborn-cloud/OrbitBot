@@ -3371,7 +3371,7 @@ impl Db {
         let mut group = c
             .query_row(
                 // The newest message the sidebar shows: status questions and answers are not news of the chat.
-                "SELECT name, created_at, (SELECT MAX(created_at) FROM group_messages WHERE group_id = groups.id AND (kind IS NULL OR kind NOT IN ('status_ask', 'status_answer'))),
+                "SELECT name, created_at, (SELECT MAX(created_at) FROM group_messages WHERE group_id = groups.id AND hidden = 0 AND (kind IS NULL OR kind NOT IN ('status_ask', 'status_answer'))),
                         (SELECT COUNT(*) FROM group_messages WHERE group_id = groups.id AND sender IS NOT NULL AND kind IS NULL AND (msg_kind IS NULL OR msg_kind != 'member') AND id > groups.read_up_to),
                         COALESCE(harness, 'claude'), model, effort, instruction
                  FROM groups WHERE id = ?",
@@ -5476,6 +5476,33 @@ mod tests {
             .map(|hit| hit["chatType"].as_str().unwrap().to_string())
             .collect();
         assert!(kinds.contains(&"group".to_string()) && kinds.contains(&"bot".to_string()));
+    }
+
+    /// A silent routine hides its line again: the group keeps its old time, so an archive mark stays.
+    #[test]
+    fn a_hidden_line_does_not_move_a_group() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let bot = db.create_bot("A", None, "claude", None, None, true);
+        let group = db
+            .save_group(None, Some("Team"), Some(std::slice::from_ref(&bot.id)))
+            .unwrap();
+        let shown = db.add_group_message(&group, None, "Alt", None).unwrap();
+        let line = db
+            .add_routine_message(&group, "Paket", "Schau nach")
+            .unwrap();
+        db.c()
+            .execute(
+                "UPDATE group_messages SET created_at = 1000 WHERE id = ?",
+                [shown.id],
+            )
+            .unwrap();
+        db.c()
+            .execute(
+                "UPDATE group_messages SET created_at = 2000, hidden = 1 WHERE id = ?",
+                [line.id],
+            )
+            .unwrap();
+        assert_eq!(db.group(&group).unwrap().last_message_at, Some(1000));
     }
 
     #[test]
