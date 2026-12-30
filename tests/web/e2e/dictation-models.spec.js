@@ -254,6 +254,20 @@ test('a model that finishes loading behind closed settings brings the microphone
   await expect(row(page, 'parakeet-ultra').getByRole('progressbar')).toBeVisible();
   await page.locator('#settingsWindow [data-close-settings]').click();
   await expect(page.locator('#chatMic')).toBeHidden();
+  await page.waitForTimeout(1500); // the question that was still on its way from the open page is answered
+  await set(page, 'parakeet-ultra', { state: 'ready', active: true });
+  await expect(page.locator('#chatMic')).toBeVisible({ timeout: 8000 });
+});
+
+test('a window loaded anew while a model loads still learns when it is done', async ({ page }) => {
+  if (!(await (await page.request.get('/api/bots')).json()).length) await page.request.post('/api/bots', { data: { name: 'Orbi' } });
+  await serverSpeaks(page, false);
+  await mac(page, { apple: 'absent', dictationOn: 'server', change: { 'parakeet-ultra': { state: 'loading', loaded: 312 * MB } } });
+  await page.locator('#settingsWindow [data-close-settings]').click();
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText(/Live/);
+  await expect(page.locator('#chatMic')).toBeHidden();
+  await page.waitForTimeout(1500); // the first question of the chat is answered
   await set(page, 'parakeet-ultra', { state: 'ready', active: true });
   await expect(page.locator('#chatMic')).toBeVisible({ timeout: 8000 });
 });
@@ -300,6 +314,33 @@ test('the page "Mac" is not drawn anew while only the numbers of a download chan
   await page.waitForTimeout(2500);
   await expect(title).toHaveAttribute('data-same', '1');
   expect(await scroll.evaluate(element => element.scrollTop)).toBe(40);
+});
+
+test('an action that fails far down brings the page up to its reason', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 500 });
+  await mac(page, { change: { 'canary-180m-flash': { state: 'ready' } } });
+  await page.evaluate(() => {
+    const { invoke } = window.__TAURI__.core;
+    window.__TAURI__.core.invoke = async (command, args) => { if (command === 'dictation_model') throw 'Das Modell lässt sich nicht öffnen.'; return invoke(command, args); };
+  });
+  await page.waitForTimeout(300); // the page stands
+  const scroll = page.locator('#settingsWindow .st-scroll'), use = row(page, 'canary-180m-flash').getByRole('button', { name: 'Benutzen' });
+  const band = page.locator('#settingsContent > .st-error');
+  for (let again = 0; again < 2; again++) {
+    await scroll.evaluate(element => { element.scrollTop = 200; });
+    await use.click();
+    await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBe(0);
+    await expect(band).toContainText('Das Modell lässt sich nicht öffnen.');
+    await expect(band).toBeInViewport();
+  }
+});
+
+test('Apple is followed to the end of its setup while another model is in use', async ({ page }) => {
+  await mac(page, { apple: 'installing', change: { 'parakeet-ultra': { state: 'ready', active: true } } });
+  const apple = row(page, 'apple');
+  await expect(apple.getByRole('button', { name: 'Wird eingerichtet' })).toBeDisabled();
+  await page.evaluate(() => { window.__mac.apple = 'ready'; });
+  await expect(apple.getByRole('button', { name: 'Ausschalten' })).toBeVisible({ timeout: 8000 });
 });
 
 test('setting up Apple leaves dictation on the server until "Benutzen"', async ({ page }) => {
