@@ -544,6 +544,30 @@ fn quota_and_upstream_errors_back_off_and_say_so_once() {
     assert_eq!(poll(&server, id)["status"], "active");
 }
 
+#[test]
+fn a_quota_that_comes_and_goes_is_said_once() {
+    let (server, fake) = start();
+    let bot = server.primary()["id"].as_str().unwrap().to_string();
+    let routine = make_routine(&server, &bot, gmail_trigger(), "job:reply:x");
+    let id = routine["id"].as_str().unwrap();
+    for (mode, status) in [
+        ("quota", "error_quota"),
+        ("", "active"),
+        ("quota", "error_quota"),
+        ("down", "error_upstream"),
+        ("quota", "error_quota"),
+    ] {
+        fake.lock().unwrap().mode = mode.into();
+        assert_eq!(poll(&server, id)["status"], status, "{mode}");
+    }
+    let lines = server
+        .messages(&bot)
+        .into_iter()
+        .filter(|m| m["card"]["title"] == "Postfach pausiert")
+        .count();
+    assert_eq!(lines, 1);
+}
+
 /// A routine whose fake Orbi writes the draft script `draft.sh` (see the tests below).
 fn draft_routine(server: &Server, bot: &str, toolkit: &str) -> Value {
     let trigger = json!({"kind": "mail", "toolkit": toolkit, "accountId": format!("ca_{toolkit}")});

@@ -27,6 +27,9 @@ pub const BACKLOG_KEEP: usize = 5;
 /// How often a trigger without a connected account looks for one again (ms).
 const AUTH_RETRY_MS: i64 = 10 * 60_000;
 const DAY_MS: i64 = 24 * 3_600_000;
+/// How long the line about a used-up quota is not said again (ms): a service that rate-limits now
+/// and then turns the trigger active in between.
+const QUOTA_LINE_MS: i64 = 6 * 3_600_000;
 
 /// Seconds until the next poll: 2 minutes from 07:00 to 22:00 server time (TZ, default
 /// Europe/Berlin, like the cron routines), 10 minutes at night.
@@ -317,14 +320,7 @@ fn fail(
                 )
                 .unwrap_or(false);
             if first {
-                app.add_card(
-                    &routine.bot_id,
-                    json!({
-                        "kind": "line", "icon": "alert", "title": "Postfach pausiert",
-                        "text": "Das Mail-Limit ist voll. Ich versuche es später wieder.",
-                    }),
-                )
-                .report("say that the mail quota is used up");
+                say_quota_line(app, routine, trigger, stamp);
             } else {
                 app.db
                     .set_mail_status(
@@ -365,6 +361,27 @@ fn fail(
             "error_upstream".into()
         }
     }
+}
+
+/// The line about the used-up quota, at most once in `QUOTA_LINE_MS` per trigger. A mark in the
+/// future (the clock was set back) does not count.
+fn say_quota_line(app: &Arc<App>, routine: &Routine, trigger: &MailTrigger, stamp: i64) {
+    let key = format!("mail_quota_line_{}", trigger.id);
+    let said = app.db.meta(&key).and_then(|at| at.parse::<i64>().ok());
+    if said.is_some_and(|at| (0..QUOTA_LINE_MS).contains(&(stamp - at))) {
+        return;
+    }
+    app.db
+        .set_meta(&key, &stamp.to_string())
+        .report("remember the line about the mail quota");
+    app.add_card(
+        &routine.bot_id,
+        json!({
+            "kind": "line", "icon": "alert", "title": "Postfach pausiert",
+            "text": "Das Mail-Limit ist voll. Ich versuche es später wieder.",
+        }),
+    )
+    .report("say that the mail quota is used up");
 }
 
 /// The connect card of the lost mailbox, once, in the Orbi's chat. One sign-in brings every routine

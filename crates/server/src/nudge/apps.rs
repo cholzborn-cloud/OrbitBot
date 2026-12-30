@@ -20,6 +20,8 @@ pub(super) const MAC_DUE_KEY: &str = "nudge_mac_due";
 const MAC_SCRIPT: &str = include_str!("mac_calendar.js");
 /// How many mails without an answer one run names.
 const MAILS: usize = 3;
+/// How many sent mails one look reads.
+const SENT: u32 = 40;
 
 /// What one look of the server found, and the apps the Orbi still has to look at itself.
 #[derive(Default)]
@@ -63,7 +65,7 @@ pub(super) fn mac(app: &App, clock: &Clock, primary: &str) -> bool {
     if runtime.block_on(crate::mac::presence(dir)) != crate::mac::Presence::Ready {
         return false;
     }
-    let read = |kind: &str| -> Option<Vec<Value>> {
+    let read = |kind: &str| -> Option<MacLook> {
         let command =
             format!("/usr/bin/osascript -l JavaScript - {kind} <<'OB_LOOK'\n{MAC_SCRIPT}\nOB_LOOK");
         let request = json!({"command": command, "timeout": 20});
@@ -71,30 +73,50 @@ pub(super) fn mac(app: &App, clock: &Clock, primary: &str) -> bool {
         (result["exitCode"] == 0)
             .then(|| mac_items(result["stdout"].as_str().unwrap_or_default()))?
     };
-    let keep = |key: &str, items: Vec<Value>| {
-        let saved = json!({"at": clock.ms, "items": items});
-        app.db
-            .set_meta(key, &saved.to_string())
-            .report("remember the appointments of the Mac");
-    };
     let events = read("events");
     let due = read("reminders");
     let answered = events.is_some() || due.is_some();
-    if let Some(items) = events {
-        keep(MAC_EVENTS_KEY, items);
+    if let Some(look) = events {
+        keep_mac(app, clock, MAC_EVENTS_KEY, look);
     }
-    if let Some(items) = due {
-        keep(MAC_DUE_KEY, items);
+    if let Some(look) = due {
+        keep_mac(app, clock, MAC_DUE_KEY, look);
     }
     answered
 }
 
-/// What the script printed, as the items of a calendar card: none without the permission, `None`
-/// when it is no answer of the script.
-pub(super) fn mac_items(printed: &str) -> Option<Vec<Value>> {
+/// What one look at the Mac gave.
+#[derive(Debug, PartialEq)]
+pub(super) enum MacLook {
+    /// macOS did not allow it: nothing is known, which is not the same as nothing there.
+    Denied,
+    Items(Vec<Value>),
+}
+
+/// Keeps one look under `key`. Without the permission nothing stays there, so that it never counts
+/// as newer than a calendar card.
+pub(super) fn keep_mac(app: &App, clock: &Clock, key: &str, look: MacLook) {
+    match look {
+        MacLook::Denied => {
+            app.db
+                .delete_meta(key, None)
+                .report("forget the appointments of the Mac");
+        }
+        MacLook::Items(items) => {
+            let saved = json!({"at": clock.ms, "items": items});
+            app.db
+                .set_meta(key, &saved.to_string())
+                .report("remember the appointments of the Mac");
+        }
+    }
+}
+
+/// What the script printed, its items as those of a calendar card. `None` when it is no answer of
+/// the script.
+pub(super) fn mac_items(printed: &str) -> Option<MacLook> {
     let data: Value = serde_json::from_str(printed.trim()).ok()?;
     if data["denied"] == true {
-        return Some(Vec::new());
+        return Some(MacLook::Denied);
     }
     let local = |seconds: &Value| {
         let ms = (seconds.as_f64()? * 1000.0) as i64;
@@ -105,7 +127,7 @@ pub(super) fn mac_items(printed: &str) -> Option<Vec<Value>> {
         ))
     };
     let items = data["items"].as_array()?;
-    Some(
+    Some(MacLook::Items(
         items
             .iter()
             .filter_map(|item| {
@@ -125,7 +147,7 @@ pub(super) fn mac_items(printed: &str) -> Option<Vec<Value>> {
                 Some(out)
             })
             .collect(),
-    )
+    ))
 }
 
 /// The data of one listing call, `None` when it failed or holds no list.
@@ -210,7 +232,7 @@ fn mail(app: &App, clock: &Clock) -> Option<Vec<Occasion>> {
         )
     };
     let inbox = ask("in:inbox category:primary newer_than:4d", 20)?;
-    let sent = ask("in:sent newer_than:4d", 40)?;
+    let sent = ask("in:sent newer_than:4d", SENT)?;
     Some(unanswered(
         &parse_items("gmail", &inbox),
         &parse_items("gmail", &sent),
@@ -246,9 +268,16 @@ pub(super) fn unanswered(inbox: &[MailItem], sent: &[MailItem], now: i64) -> Vec
         "deadline",
         "rsvp",
     ];
+    // A full list of sent mails was cut off: the answer to an older mail may be missing from it.
+    let known_from = sent
+        .iter()
+        .map(|s| s.received_at)
+        .min()
+        .filter(|_| sent.len() >= SENT as usize)
+        .unwrap_or(i64::MIN);
     let mut found: Vec<&MailItem> = inbox
         .iter()
-        .filter(|m| !m.auto_submitted)
+        .filter(|m| !m.auto_submitted && m.received_at >= known_from)
         // Right after it arrived there was no time to answer.
         .filter(|m| (2 * HOUR..=4 * DAY).contains(&(now - m.received_at)))
         .filter(|m| !MACHINES.iter().any(|part| m.from.contains(part)))

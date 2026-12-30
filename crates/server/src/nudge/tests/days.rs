@@ -62,9 +62,14 @@ fn apple_and_google_appointments_are_said_once() {
         {"title": "Zahnarzt", "start": start(15, 0), "end": start(16, 0), "allDay": false},
         {"title": "Nachhilfe", "start": start(15, 30), "end": start(17, 0), "allDay": false},
     ]});
-    let items = apps::mac_items(&printed.to_string()).unwrap();
+    let Some(apps::MacLook::Items(items)) = apps::mac_items(&printed.to_string()) else {
+        panic!("no items");
+    };
     assert_eq!(items[0]["from"], "15:00");
-    assert_eq!(apps::mac_items(r#"{"denied":true}"#), Some(Vec::new()));
+    assert_eq!(
+        apps::mac_items(r#"{"denied":true}"#),
+        Some(apps::MacLook::Denied)
+    );
     assert_eq!(apps::mac_items("osascript: error"), None);
     let saved = json!({"at": at(3, 8, 0).ms, "items": items});
     t.app
@@ -85,6 +90,53 @@ fn apple_and_google_appointments_are_said_once() {
     assert_eq!(texts.len(), 2, "{texts:#?}");
     assert!(texts[0].contains("Nachhilfe"), "{texts:#?}");
     assert!(texts[1].contains("Buch zurückgeben"), "{texts:#?}");
+}
+
+#[test]
+fn a_refused_look_at_apple_calendar_leaves_the_calendar_card() {
+    let t = Test::new();
+    let card = json!({"kind": "block", "type": "calendar", "rev": 1, "items":
+        [{"date": "2030-06-03", "from": "14:00", "title": "Vorstellungsgespräch"}]});
+    t.message(&t.orbi, "bot", "", Some(card), at(3, 9, 5).ms);
+    let old = json!({"at": at(3, 8, 0).ms, "items": []});
+    t.app
+        .db
+        .set_meta(apps::MAC_EVENTS_KEY, &old.to_string())
+        .unwrap();
+    let denied = apps::mac_items(r#"{"denied":true}"#).unwrap();
+    apps::keep_mac(&t.app, &at(3, 10, 0), apps::MAC_EVENTS_KEY, denied);
+    assert_eq!(t.app.db.meta(apps::MAC_EVENTS_KEY), None);
+    assert!(t.only(&at(3, 13, 30)).key.starts_with("soon:"));
+    // A calendar that was read and is empty is newer than the card, as before.
+    let empty = apps::MacLook::Items(Vec::new());
+    apps::keep_mac(&t.app, &at(3, 10, 0), apps::MAC_EVENTS_KEY, empty);
+    assert_eq!(t.found(&at(3, 13, 30)), []);
+}
+
+#[test]
+fn an_answer_that_may_have_left_the_full_sent_list_is_not_missed() {
+    let now = at(3, 8, 0).ms;
+    let ago = |hours: i64| now - hours * HOUR;
+    let ask = |hours| {
+        [mail(
+            "a",
+            "kern@schule.example",
+            "Referat",
+            "Kannst du Mittwoch?",
+            ago(hours),
+        )]
+    };
+    // Sent within the last 30 hours, all in other threads.
+    let sent: Vec<_> = (0..40)
+        .map(|n| {
+            let key = format!("s{n}");
+            let at = now - n * 45 * MINUTE;
+            mail(&key, "ich@example.org", "Re: Anderes", "Ok.", at)
+        })
+        .collect();
+    assert_eq!(apps::unanswered(&ask(40), &sent, now), []);
+    assert_eq!(apps::unanswered(&ask(40), &sent[..5], now).len(), 1);
+    assert_eq!(apps::unanswered(&ask(20), &sent, now).len(), 1);
 }
 
 #[test]
