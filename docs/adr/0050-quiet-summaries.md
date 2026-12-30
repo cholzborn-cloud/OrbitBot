@@ -42,7 +42,8 @@ carry everything along, and it can look up the rest at any time.
   every turn. It goes in whole again after every summary, also Claude Code's own, in another session, after a run that
   did not end well and when its text changed. Only for programs that tell of their summaries.
 - **"Vergiss das"**: `botctl history forget` takes messages and notes out of every search of every Orbi, and the session is summed
-  up again, with the order to leave them out. The server keeps them out of the notes; the summary itself is up to the model. The user still sees the message; clearing the chat deletes it.
+  up again, with the order to leave them out. In a group the message also leaves the history in the next prompts, and the notes
+  of every member about it go. The server keeps them out of the notes; the summary itself is up to the model. The user still sees the message; clearing the chat deletes it.
 
 ## Consequences
 

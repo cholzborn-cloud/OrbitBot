@@ -1515,13 +1515,14 @@ impl App {
     /// it next to the new question (2026-12-25).
     fn stopped_in_group(&self, group: &str, root: i64) -> Vec<String> {
         let said = self.db.group_dialogue(group, root - 1, 30);
+        let gone = self.db.forgotten_in(group).unwrap_or_default();
         let mut stopped = Vec::new();
         let mut before = false;
         for m in said.iter().rev().filter(|m| is_users(m)).take(6) {
             let turns = self.db.group_turns(m.id);
             let met = turns.iter().any(|t| flag(t, "stopped"));
             before = met || before && turns.iter().any(|t| flag(t, "cut"));
-            if before {
+            if before && !gone.contains(&m.id) {
                 stopped.push(format!("„{}“", crate::adapters::short(&m.text)));
             }
         }
@@ -2725,6 +2726,14 @@ mod tests {
             "{prompt}"
         );
         assert!(!stopped.contains("Wie spät"), "{prompt}");
+        // Nor is it quoted here once the user wants it forgotten.
+        let forget = "UPDATE group_messages SET forgotten = 1 WHERE id = ?";
+        app.db.conn().execute(forget, [recipes]).unwrap();
+        let prompt = app.group_prompt(&next[0]).unwrap();
+        assert!(
+            !prompt.contains("vier Rezepte") && prompt.contains("backen sie"),
+            "{prompt}"
+        );
     }
 
     #[tokio::test]
