@@ -2295,6 +2295,24 @@ mod tests {
         assert_eq!(other.request_id, None);
     }
 
+    fn picture(bot: &str, name: &str) -> crate::db::Attachment {
+        serde_json::from_value(json!({"id": name, "botId": bot, "name": name, "mediaType": "image/png", "size": 1, "createdAt": 0})).unwrap()
+    }
+
+    #[test]
+    fn a_late_file_of_another_request_is_none_of_the_routine() {
+        let (app, bot, root) = asked();
+        app.db
+            .add_files_message(&bot, "", &[picture(&bot, "privat.png")], None, Some(7))
+            .unwrap();
+        app.db
+            .add_files_message(&bot, "", &[picture(&bot, "eigen.png")], None, None)
+            .unwrap();
+        let rows = app.db.written_in_run(&bot, root, root);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attachments[0].name, "eigen.png");
+    }
+
     #[test]
     fn a_card_from_before_does_not_count_for_a_later_turn_of_the_routine() {
         let (app, bot, root) = asked();

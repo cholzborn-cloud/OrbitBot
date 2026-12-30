@@ -453,8 +453,13 @@ pub async fn begin(app: &Arc<App>, msg: &Message, before: i64, last: Option<&str
     }
     let from = app.db.bot(&msg.bot_id);
     let result = written(app, msg, root.id, before, last);
-    let shown = app.db.delegation_files(&msg.bot_id, &[(root.id, None)]);
-    let shown = shown.into_iter().next().unwrap_or_default();
+    // The files of this run alone, from the same rows as its words.
+    let shown: Vec<Attachment> = app
+        .db
+        .written_in_run(&msg.bot_id, root.id, before)
+        .into_iter()
+        .flat_map(|m| m.attachments)
+        .collect();
     let Some(from) = from.filter(|_| !result.is_empty() || !shown.is_empty()) else {
         return false;
     };
@@ -677,11 +682,8 @@ fn files_shown(app: &App, d: &Delegation) -> Vec<Attachment> {
         return Vec::new();
     };
     let first = app.db.first_turns(&[d.id]).get(&d.id).copied();
-    let turns = [(first.unwrap_or(turn), d.finished_at)];
-    app.db
-        .delegation_files(&d.to_bot, &turns)
-        .pop()
-        .unwrap_or_default()
+    let jobs = [(d.id, first.unwrap_or(turn), d.finished_at)];
+    app.db.delegation_files(&jobs).pop().unwrap_or_default()
 }
 
 fn end(

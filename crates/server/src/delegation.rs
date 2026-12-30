@@ -711,10 +711,10 @@ impl App {
         let (Some(from), Some(turn)) = (self.db.bot(&d.to_bot), d.message_id) else {
             return;
         };
-        // The job is open: every row with files since its turn, also behind many newer messages.
+        // The job is open: every row with files of it since its turn, also behind many newer messages.
         let shown = self
             .db
-            .delegation_files(&from.id, &[(turn, None)])
+            .delegation_files(&[(id, turn, None)])
             .pop()
             .unwrap_or_default();
         let text = format!(
@@ -753,7 +753,7 @@ impl App {
             Vec::new()
         } else {
             self.db
-                .delegation_files(&d.to_bot, &[(message_id, None)])
+                .delegation_files(&[(id, message_id, None)])
                 .pop()
                 .unwrap_or_default()
         };
@@ -1116,35 +1116,27 @@ impl App {
             .or(d.message_id)
             .and_then(|turn| {
                 self.db
-                    .delegation_files(&d.to_bot, &[(turn, d.finished_at)])
+                    .delegation_files(&[(d.id, turn, d.finished_at)])
                     .pop()
             })
             .unwrap_or_default();
         self.handoff_view_with(d, &self.asked_name(&d.to_bot), files)
     }
 
-    /// The views of many delegations at once (the pair page: up to 300), in their order. The
-    /// files of all delegations to one Orbi come from one query and its name from one lookup,
-    /// not once per delegation.
+    /// The views of many delegations at once (the pair page: up to 300), in their order. The name of
+    /// an Orbi is looked up once, not once per delegation.
     pub fn handoff_views(&self, delegations: &[Delegation]) -> Vec<HandoffView> {
-        let mut files = vec![Vec::new(); delegations.len()];
-        let mut asked: BTreeMap<&str, Vec<(usize, i64)>> = BTreeMap::new();
         let ids: Vec<i64> = delegations.iter().map(|d| d.id).collect();
         let first = self.db.first_turns(&ids);
-        for (i, d) in delegations.iter().enumerate() {
-            if let Some(turn) = first.get(&d.id).copied().or(d.message_id) {
-                asked.entry(&d.to_bot).or_default().push((i, turn));
-            }
-        }
-        for (bot, list) in &asked {
-            let turns: Vec<_> = list
-                .iter()
-                .map(|&(i, turn)| (turn, delegations[i].finished_at))
-                .collect();
-            for (&(i, _), shown) in list.iter().zip(self.db.delegation_files(bot, &turns)) {
-                files[i] = shown;
-            }
-        }
+        // Without a turn yet there is no file: nothing lies after the highest id.
+        let jobs: Vec<_> = delegations
+            .iter()
+            .map(|d| {
+                let turn = first.get(&d.id).copied().or(d.message_id);
+                (d.id, turn.unwrap_or(i64::MAX), d.finished_at)
+            })
+            .collect();
+        let files = self.db.delegation_files(&jobs);
         let mut names: BTreeMap<&str, String> = BTreeMap::new();
         delegations
             .iter()
@@ -1165,6 +1157,16 @@ impl App {
             .map_or_else(|| "Der andere Orbi".to_string(), |b| b.name)
     }
 
+    /// Whether the open card `a` was asked for delegation `id` (`note_task`), not for something else
+    /// the same Orbi does meanwhile.
+    fn approval_is_for(&self, a: &crate::db::Approval, id: i64) -> bool {
+        a.kind.starts_with(&format!("relay:d{id}:"))
+            || a.message_id
+                .and_then(|message| self.db.message(message))
+                .and_then(|m| m.card)
+                .is_some_and(|card| card["delegation"] == id)
+    }
+
     /// `handoff_view` with the asked Orbi's `name` and the `files` it showed during the job.
     fn handoff_view_with(&self, d: &Delegation, name: &str, files: Vec<Attachment>) -> HandoffView {
         let mut view = handoff::view(d, name);
@@ -1182,7 +1184,7 @@ impl App {
                 .db
                 .pending_approvals(Some(&d.to_bot))
                 .into_iter()
-                .find(|a| a.created_at >= d.created_at)
+                .find(|a| self.approval_is_for(a, d.id))
                 .map(|a| a.id);
         } else {
             // The asked Orbi answers "blocked" at once and its card stays open: the chat the user
@@ -1230,7 +1232,11 @@ impl App {
     pub fn user_message(&self, m: &Message) -> Value {
         let mut value = json!(m);
         // Nobody asked for this one (ADR 40): the chat says so quietly.
-        if m.role == "bot" && m.request_id.is_some_and(|id| self.db.is_nudge_run(id)) {
+        // Not again above a file that only follows its answer (`result_files::place`).
+        if m.role == "bot"
+            && (!m.text.is_empty() || m.msg_kind.is_some() || m.card.is_some())
+            && m.request_id.is_some_and(|id| self.db.is_nudge_run(id))
+        {
             value["byItself"] = json!(true);
         }
         if matches!(m.role.as_str(), "sent" | "peer" | "reply")
@@ -1984,6 +1990,57 @@ mod tests {
             .unwrap();
         let work = app.db.message(d.message_id.unwrap()).unwrap();
         (bea, d, work)
+    }
+
+    #[tokio::test]
+    async fn the_answer_takes_along_the_files_of_the_job_and_no_others() {
+        let (app, dir, _) = crate::on_mac::test_jail::mac_app();
+        let (bea, d, work) = job_in_work(&app).await;
+        std::fs::create_dir_all(app.pc.mac.orbi(&bea.id)).unwrap();
+        std::fs::create_dir_all(app.pc.mac.orbi(&d.from_bot)).unwrap();
+        let store = |name: &str| {
+            let id = crate::short_id();
+            let folder = app.attachment_dir(&bea.id);
+            crate::attachments::ensure_dir(&folder).unwrap();
+            let stored = crate::attachments::stored_name(&id, name);
+            crate::attachments::write_new(&folder, &stored, name.as_bytes()).unwrap();
+            app.db
+                .add_attachment(&id, &bea.id, name, "text/plain", name.len() as i64)
+                .unwrap()
+        };
+        // The user's own order still ran while the job waited: its result is the user's alone.
+        app.db
+            .add_request_message(&bea.id, "Deine Tabelle", &[store("privat.csv")], 1, "final")
+            .unwrap();
+        app.pretend_serving(&bea.id, d.id);
+        app.say_from_run_with(&bea.id, "Die Seite", &[store("seite.html")]);
+        let mut first = RunEnd {
+            text: Some("Fast fertig.".into()),
+            ..Default::default()
+        };
+        app.carry_answer(d.id, &mut first).await;
+        assert!(first.files.contains("seite.html"), "{}", first.files);
+        assert!(!first.files.contains("privat.csv"), "{}", first.files);
+        // A turn that goes on with the job brings its own file, not the first one again.
+        app.keep_interim(d.id, work.id, &first);
+        let next = app
+            .db
+            .add_message(&bea.id, "event", "Weiter", None, false, Some("done"))
+            .unwrap();
+        app.db.relink_delegation(d.id, next.id).unwrap();
+        app.say_from_run_with(&bea.id, "", &[store("bild.txt")]);
+        let mut end = RunEnd {
+            text: Some("Fertig.".into()),
+            ..Default::default()
+        };
+        app.carry_answer(d.id, &mut end).await;
+        app.finish_delegation(d.id, next.id, &end);
+        let reply = app.db.delegation(d.id).unwrap().reply.unwrap();
+        for name in ["- seite.html", "- bild.txt"] {
+            assert_eq!(reply.matches(name).count(), 1, "{name}: {reply}");
+        }
+        assert!(!reply.contains("privat.csv"), "{reply}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -1258,9 +1258,8 @@ impl Db {
             "CREATE INDEX IF NOT EXISTS messages_delegation ON messages(delegation_id) WHERE delegation_id IS NOT NULL",
             [],
         )?;
-        // An Orbi's rows with files (`delegation_files`): the files of an old delegation are found
-        // without walking every later message of the asked Orbi. After the loop: old databases get
-        // `attachments` there.
+        // An Orbi's rows with files, found without walking all its messages. After the loop: old
+        // databases get `attachments` there.
         c.execute(
             "CREATE INDEX IF NOT EXISTS messages_bot_files ON messages(bot_id, id) WHERE role = 'bot' AND attachments != '[]'",
             [],
@@ -1350,6 +1349,7 @@ impl Db {
         db.migrate_plugin_orbis();
         db.migrate_message_ids()?;
         db.migrate_handoff_links()?;
+        db.migrate_handoff_files()?;
         Ok(db)
     }
 
@@ -1496,6 +1496,30 @@ impl Db {
         c.commit()?;
         drop(guard);
         self.set_meta("handoff_links", "1")
+            .report("record a migration");
+        Ok(())
+    }
+
+    /// Once: links the files an asked Orbi showed before such rows named their delegation. Only a row
+    /// that belongs to no request and lies in the time of exactly one delegation; what is unclear
+    /// stays unlinked, so no file turns up at the wrong handoff.
+    fn migrate_handoff_files(&self) -> rusqlite::Result<()> {
+        if self.meta("handoff_files").is_some() {
+            return Ok(());
+        }
+        const JOBS: &str = "FROM delegations d WHERE d.to_bot = messages.bot_id
+              AND COALESCE((SELECT MIN(p.id) FROM messages p WHERE p.delegation_id = d.id AND p.role = 'peer'), d.message_id) < messages.id
+              AND (d.finished_at IS NULL OR messages.created_at <= d.finished_at)";
+        self.c().execute(
+            &format!(
+                "UPDATE messages SET delegation_id = (SELECT d.id {JOBS})
+                 WHERE role = 'bot' AND attachments != '[]' AND text = '' AND card IS NULL
+                   AND request_id IS NULL AND msg_kind IS NULL AND delegation_id IS NULL
+                   AND (SELECT COUNT(*) {JOBS}) = 1"
+            ),
+            [],
+        )?;
+        self.set_meta("handoff_files", "1")
             .report("record a migration");
         Ok(())
     }
@@ -4799,62 +4823,33 @@ impl Db {
         rows
     }
 
-    /// The rows with files of `?1` after the message `?2` until `?3` (NULL: no end), oldest
-    /// first, at most `?4` (-1: all). The terms `role = 'bot' AND attachments != '[]'` are those
-    /// of the partial index `messages_bot_files`: only with them SQLite reads that index.
-    const DELEGATION_FILES: &str = "SELECT id, created_at, attachments FROM messages
-          WHERE bot_id = ?1 AND role = 'bot' AND attachments != '[]' AND id > ?2
-            AND (?3 IS NULL OR created_at <= ?3)
-          ORDER BY id LIMIT ?4";
-
-    /// The files `bot_id` showed in its own chat during delegation turns: one list per entry of
-    /// `turns`, in its order. An entry is `(turn, end)`, the asked Orbi's turn message of the
-    /// delegation and when the delegation ended (`None` while it is open). Its files are those of
-    /// the Orbi's `bot` rows after the turn message until the end (an open delegation takes every
-    /// later row), from at most `DELEGATION_FILE_ROWS` rows, oldest first. One query over the
-    /// Orbi's rows with files (index `messages_bot_files`) from the earliest turn on, however
-    /// much the Orbi wrote since: the pair page asks for up to 300 delegations at once.
-    pub fn delegation_files(
-        &self,
-        bot_id: &str,
-        turns: &[(i64, Option<i64>)],
-    ) -> Vec<Vec<Attachment>> {
-        let Some(first) = turns.iter().map(|&(turn, _)| turn).min() else {
-            return Vec::new();
+    /// The files the asked Orbi showed for each of `jobs`, in their order: `(delegation, after, end)`
+    /// takes the rows of that delegation after the message `after` until `end` (`None`: no end), at
+    /// most `DELEGATION_FILE_ROWS`, oldest first. Only rows linked to the delegation count
+    /// (`add_files_message`): what the Orbi showed meanwhile for somebody else, the user's own order
+    /// or another handoff, never goes along (2026-12-30: a private table went to another Orbi).
+    pub fn delegation_files(&self, jobs: &[(i64, i64, Option<i64>)]) -> Vec<Vec<Attachment>> {
+        let c = self.c();
+        let Ok(mut s) = c.prepare(
+            "SELECT attachments FROM messages
+              WHERE delegation_id = ?1 AND role = 'bot' AND attachments != '[]' AND id > ?2
+                AND (?3 IS NULL OR created_at <= ?3)
+              ORDER BY id LIMIT ?4",
+        ) else {
+            return vec![Vec::new(); jobs.len()];
         };
-        // Rows after the last end belong to none of them, unless one is still open.
-        let last = turns
-            .iter()
-            .try_fold(i64::MIN, |last, &(_, end)| end.map(|end| last.max(end)));
-        // One delegation needs no more rows than it counts; several pick theirs from the same rows.
-        let limit = if turns.len() == 1 {
-            DELEGATION_FILE_ROWS as i64
-        } else {
-            -1
-        };
-        let rows: Vec<(i64, i64, String)> = {
-            let c = self.c();
-            let Ok(mut s) = c.prepare(Self::DELEGATION_FILES) else {
-                return vec![Vec::new(); turns.len()];
-            };
-            s.query_map(params![bot_id, first, last, limit], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
-        };
-        turns
-            .iter()
-            .map(|&(turn, end)| {
-                let after = rows.partition_point(|&(id, _, _)| id <= turn);
-                rows[after..]
-                    .iter()
-                    .filter(|&&(_, at, _)| end.is_none_or(|end| at <= end))
-                    .take(DELEGATION_FILE_ROWS)
-                    .flat_map(|(_, _, files)| {
-                        serde_json::from_str::<Vec<Attachment>>(files).unwrap_or_default()
+        jobs.iter()
+            .map(|&(id, after, end)| {
+                let limit = DELEGATION_FILE_ROWS as i64;
+                s.query_map(params![id, after, end, limit], |r| r.get::<_, String>(0))
+                    .map(|rows| {
+                        rows.filter_map(Result::ok)
+                            .flat_map(|files| {
+                                serde_json::from_str::<Vec<Attachment>>(&files).unwrap_or_default()
+                            })
+                            .collect()
                     })
-                    .collect()
+                    .unwrap_or_default()
             })
             .collect()
     }
@@ -6189,105 +6184,134 @@ mod tests {
         }
     }
 
+    /// Ava asks Bea; the delegation and the message of Bea's turn.
+    fn job_for(db: &Db, ava: &Bot, bea: &Bot, key: &str) -> (i64, i64) {
+        let (d, _, _) = db
+            .create_delegation(&NewDelegation {
+                from_bot: &ava.id,
+                to_bot: &bea.id,
+                origin: None,
+                parent_id: None,
+                root_id: None,
+                depth: 1,
+                brief: key,
+                idempotency_key: key,
+                turn_id: 1,
+                deadline: None,
+                say: None,
+                join: false,
+            })
+            .unwrap();
+        (d.id, d.message_id.unwrap())
+    }
+
     #[test]
-    fn delegation_files_are_the_asked_orbis_rows_of_the_job_however_much_came_since() {
+    fn delegation_files_are_only_those_of_that_job() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
         let ava = db.create_bot("Ava", None, "claude", None, None, true);
         let bea = db.create_bot("Bea", None, "claude", None, None, false);
         let at = |id: i64, ms: i64| db.set_message_created_at_for_test(id, ms);
-        let show = |name: &str, ms: i64| {
-            let row = db.add_bot_message_with(&bea.id, "", &[file_of(&bea.id, name)]);
+        let show = |name: &str, ms: i64, job: Option<i64>, request: Option<i64>| {
+            let files = [file_of(&bea.id, name)];
+            let row = db.add_files_message(&bea.id, "", &files, job, request);
             at(row.unwrap().id, ms);
         };
-        show("vorher.txt", 900); // an earlier job's file
-        let turn = db
-            .add_message(
-                &bea.id,
-                "peer",
-                "Mach den Bericht",
-                None,
-                false,
-                Some("done"),
-            )
-            .unwrap()
-            .id;
-        at(turn, 1000);
-        show("bericht.diff", 1100);
-        // Not files Bea showed: the user's upload, another Orbi's file; and a text without files.
-        let upload = db.add_message_with(
-            &bea.id,
-            "hier",
-            None,
-            None,
-            &[file_of(&bea.id, "upload.txt")],
-        );
-        at(upload.unwrap().id, 1150);
-        let other = db.add_bot_message_with(&ava.id, "", &[file_of(&ava.id, "ava.txt")]);
-        at(other.unwrap().id, 1160);
-        at(
-            db.add_message(&bea.id, "bot", "Fertig.", None, false, None)
+        let ask = |text: &str| {
+            db.add_message(&bea.id, "user", text, None, false, Some("done"))
                 .unwrap()
-                .id,
-            1200,
-        );
-        // The job ended at 1500: a later file counts only while it is open.
-        show("spaeter.txt", 2000);
-        for n in 0..60 {
-            let row = db.add_message(&bea.id, "bot", &format!("neu {n}"), None, false, None);
-            at(row.unwrap().id, 3000 + n);
-        }
-        let lists = |turns: &[(i64, Option<i64>)]| -> Vec<Vec<String>> {
-            db.delegation_files(&bea.id, turns)
+                .id
+        };
+        // The user's own order still runs while Ava's jobs wait in the queue (B006 and B016).
+        let excel = ask("mach excel draus");
+        let (page, page_turn) = job_for(&db, &ava, &bea, "Tafel-Seite");
+        let (second, second_turn) = job_for(&db, &ava, &bea, "Noch ein Bau");
+        let final_row = db
+            .add_request_message(
+                &bea.id,
+                "Deine Tabelle",
+                &[file_of(&bea.id, "pflanzen.xlsx")],
+                excel,
+                "final",
+            )
+            .unwrap();
+        at(final_row.id, 1000);
+        show("nachzuegler.csv", 1010, None, Some(excel));
+        show("minutentopf.html", 1100, Some(page), None);
+        show("vom-mac.pdf", 1150, None, None);
+        show("zweiter.html", 1200, Some(second), None);
+        // A turn that goes on with the same job.
+        show("minutentopf-2.html", 1300, Some(page), None);
+        let lists = |jobs: &[(i64, i64, Option<i64>)]| -> Vec<Vec<String>> {
+            db.delegation_files(jobs)
                 .iter()
                 .map(|files| files.iter().map(|f| f.name.clone()).collect())
                 .collect()
         };
-        assert_eq!(lists(&[(turn, Some(1500))]), [vec!["bericht.diff"]]);
         assert_eq!(
-            lists(&[(turn, None)]),
-            [vec!["bericht.diff", "spaeter.txt"]]
+            lists(&[
+                (page, page_turn, None),
+                (second, second_turn, None),
+                (page, page_turn, Some(1250)),
+            ]),
+            [
+                vec!["minutentopf.html", "minutentopf-2.html"],
+                vec!["zweiter.html"],
+                vec!["minutentopf.html"],
+            ]
         );
-        // Several at once, in the order asked, each until its own end.
-        assert_eq!(
-            lists(&[(turn, None), (turn, Some(1500))]),
-            [vec!["bericht.diff", "spaeter.txt"], vec!["bericht.diff"]]
-        );
+        // What went out before the turn that goes on is not told twice.
+        let later = db.last_id();
+        assert_eq!(lists(&[(page, later, None)]), [Vec::<String>::new()]);
         assert!(lists(&[]).is_empty());
-        // Of a job with very many files the oldest DELEGATION_FILE_ROWS rows count, alone or with others.
-        let busy = db
-            .add_message(&bea.id, "peer", "Viele Bilder", None, false, Some("done"))
-            .unwrap()
-            .id;
+        // Of a job with very many files the oldest rows count, whatever others show in between.
+        let (busy, busy_turn) = job_for(&db, &ava, &bea, "Viele Bilder");
         for n in 0..DELEGATION_FILE_ROWS + 5 {
-            show(&format!("bild{n}.png"), 5000 + n as i64);
+            show(&format!("fremd{n}.png"), 5000 + n as i64, None, Some(excel));
+            show(&format!("bild{n}.png"), 5000 + n as i64, Some(busy), None);
         }
-        for turns in [vec![(busy, None)], vec![(turn, Some(1500)), (busy, None)]] {
-            let names = lists(&turns);
-            let last = names.last().unwrap();
-            assert_eq!(last.len(), DELEGATION_FILE_ROWS, "{turns:?}");
-            assert_eq!(last[0], "bild0.png");
-        }
+        let names = lists(&[(busy, busy_turn, None)]).remove(0);
+        assert_eq!(names.len(), DELEGATION_FILE_ROWS);
+        assert_eq!(names[0], "bild0.png");
+        assert!(names.iter().all(|n| n.starts_with("bild")));
     }
 
     #[test]
-    fn delegation_files_read_the_index_of_rows_with_files() {
+    fn files_from_before_the_link_go_to_their_job_only_when_it_is_clear() {
         let db = Db::open(std::path::Path::new(":memory:")).unwrap();
-        let plan: Vec<String> = db
-            .c()
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", Db::DELEGATION_FILES))
+        let ava = db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = db.create_bot("Bea", None, "claude", None, None, false);
+        let old = |name: &str| {
+            let files = [file_of(&bea.id, name)];
+            db.add_files_message(&bea.id, "", &files, None, None)
+                .unwrap()
+                .id
+        };
+        let job = |id: i64| db.message(id).unwrap().delegation_id;
+        let before = old("vorher.txt");
+        let (first, _) = job_for(&db, &ava, &bea, "eins");
+        let clear = old("eins.txt");
+        let own = db
+            .add_request_message(
+                &bea.id,
+                "Hier",
+                &[file_of(&bea.id, "privat.txt")],
+                1,
+                "final",
+            )
             .unwrap()
-            .query_map(params!["bea", 7, None::<i64>, -1], |r| {
-                r.get::<_, String>(3)
-            })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        // A range of the partial index, not every later message of the Orbi (`messages_bot`).
-        assert!(
-            plan.iter()
-                .any(|line| line.contains("USING INDEX messages_bot_files")),
-            "{plan:?}"
-        );
+            .id;
+        let _ = job_for(&db, &ava, &bea, "zwei");
+        let unclear = old("eins-oder-zwei.txt");
+        db.c()
+            .execute("DELETE FROM meta WHERE key = 'handoff_files'", [])
+            .unwrap();
+        db.migrate_handoff_files().unwrap();
+        assert_eq!(job(clear), Some(first));
+        assert_eq!([job(before), job(own), job(unclear)], [None; 3]);
+        // Only once: from now on every row says itself what it belongs to.
+        let later = old("spaeter.txt");
+        db.migrate_handoff_files().unwrap();
+        assert_eq!(job(later), None);
     }
 
     #[test]

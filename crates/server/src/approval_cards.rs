@@ -1002,6 +1002,11 @@ impl App {
                 .db
                 .add_message(&a.bot_id, "event", &text, None, false, Some("queued"));
             if let Some(m) = m.report("queue an approval answer") {
+                if let Some(job) = card.as_ref().and_then(|c| c["delegation"].as_i64()) {
+                    self.db
+                        .link_to_delegation(m.id, job)
+                        .report("link a late answer to its job");
+                }
                 self.db
                     .outside_of_approval(m.id, a.id)
                     .report("keep where an approval came from");
