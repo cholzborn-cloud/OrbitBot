@@ -1328,6 +1328,7 @@ User routes (app and `botctl app`):
   second submit answers `order_state` 409. While another order of the same Orbi is `approved`, `paying` or `waiting_3ds`
   (or its form is still being emptied) the answer is `payment_busy` 409, during a lesson on the live screen
   `recording_active` 409, and this card stays open (not with `COMPUTER=mac`, where the user's own browser keeps both pages).
+  The same `payment_busy` comes while the Orbi still has to build the checkout of another purchase at this shop again (path B).
   When the Orbi's own browser would be filled (path B) and the same Orbi made a newer order at this shop, whatever became
   of it, or is building an older one again (this rule, or another address or gift), that checkout took the place of this one: nothing is paid, the order becomes `cancelled`, its card `replaced`, the
   answer is `order_state` 409, and the Orbi is woken to build the checkout again with a new `idemKey`. An order still `approved` when its payment broke off, or after

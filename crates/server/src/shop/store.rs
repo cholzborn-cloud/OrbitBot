@@ -530,6 +530,27 @@ impl Db {
         )?)
     }
 
+    /// The closed orders of this Orbi at this shop that it still has to build again: the [event] that
+    /// names one waits or runs. An error is not "none": money hangs on it.
+    pub fn orders_rebuilding(&self, bot_id: &str, origin: &str) -> DbResult<Vec<Order>> {
+        let c = self.conn();
+        let mut s = c.prepare(
+            "SELECT * FROM orders o WHERE bot_id = ?1 AND shop_origin = ?2 AND status = 'cancelled'
+               AND EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.to_status = 'cancelled'
+                             AND e.detail IN (?3, ?4, ?5))
+               AND EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.role = 'event'
+                             AND m.status IN ('queued', 'running') AND instr(m.text, o.id) > 0)
+             ORDER BY created_at",
+        )?;
+        let orders = s
+            .query_map(
+                params![bot_id, origin, CHECKOUT_TAKEN, NEW_ADDRESS, NEW_DELIVERY],
+                order_row,
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(orders)
+    }
+
     /// Orders in these states whose last event is older than `before`.
     pub fn orders_idle(&self, states: &[&str], before: i64) -> Vec<Order> {
         let c = self.conn();
