@@ -54,6 +54,8 @@ async function mac(page, { language = 'de', theme = 'light', change = {}, apple 
   }, { models, apple, answer });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  // The language stands from the start: else the page loads once more in it, in the middle of the test.
+  await page.addInitScript(value => localStorage.setItem('orbit.lang', value), language);
   await page.request.put('/api/settings', { data: { setupDone: true, name: 'Test', language, theme, dictationOn } });
   await page.goto('/');
   await expect(page.locator('#connection')).toHaveText(/Live/);

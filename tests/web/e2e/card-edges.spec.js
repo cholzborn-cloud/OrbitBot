@@ -84,7 +84,11 @@ test('a hit in an area of an Orbi names the area whole on a narrow window, and e
     await page.locator('.command__container input').fill('orbi mit einem');
     const areas = page.locator('.search-area');
     await expect(areas.first()).toBeVisible();
-    for (const area of await areas.all()) expect(await area.locator('> :last-child').evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= node.closest('.command__container').getBoundingClientRect().right)).toBe(true);
+    // In one look: the list is drawn anew while its hits come in.
+    expect(await areas.evaluateAll(all => all.map(area => {
+      const last = area.lastElementChild;
+      return last.scrollWidth <= last.clientWidth + 1 && last.getBoundingClientRect().right <= area.closest('.command__container').getBoundingClientRect().right;
+    }))).not.toContain(false);
     const lefts = await page.locator('.search-hit-copy').evaluateAll(all => all.map(node => Math.round(node.getBoundingClientRect().left)));
     expect(lefts.length).toBeGreaterThan(1);
     expect(new Set(lefts).size).toBe(1);
