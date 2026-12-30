@@ -192,8 +192,8 @@ pub fn asks_everyone(text: &str) -> bool {
 }
 
 /// The user wants more than one view on the same thing: "seid uneinig", "verschiedene Meinungen",
-/// "einer dafür, einer dagegen", "was meint ihr". Not a question about such views ("was war das beste
-/// Argument dagegen"): that has one answer.
+/// "einer dafür, einer dagegen". Not a question about such views ("was war das beste Argument dagegen") and
+/// not one to the group as a whole ("was meint ihr"): those have one answer.
 pub fn wants_views(text: &str) -> bool {
     let text = text.to_lowercase();
     let words: Vec<&str> = text
@@ -234,9 +234,6 @@ pub fn wants_views(text: &str) -> bool {
                 "debate",
                 "disagree",
             ])
-        || words
-            .windows(2)
-            .any(|pair| matches!(pair, ["meint" | "denkt", "ihr"]))
 }
 
 /// `@name` as a whole word, ignoring upper and lower case. Like the app (`core/mentions.js`), a
@@ -1548,7 +1545,6 @@ mod tests {
             "Einer ist dafür, ein anderer dagegen. Einer fängt an.",
             "ich will verschiedene meinungen",
             "Was ist eure Meinung?",
-            "was meint ihr, mac oder pc",
             "Diskutiert das mal",
             "One for it, one against it: school uniforms",
             "Give me different opinions",
@@ -1562,6 +1558,7 @@ mod tests {
             "wie lang geht der",
             "schreib den nochma mit den planeten dahinter",
             "worüber habt ihr diskutiert",
+            "was meint ihr, mac oder pc",
             "ich bin anderer meinung, nimm den blauen",
             "nö ich find eigner drucker cooler",
             "What did we discuss?",
