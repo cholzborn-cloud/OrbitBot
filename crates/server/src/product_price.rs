@@ -51,6 +51,8 @@ enum Kind {
     Measure,
     /// "9,49 € im Spar-Abo".
     OnCondition,
+    /// "Versand 4,95 €", "versandkostenfrei ab 39 €": nothing the article costs.
+    Beside,
 }
 
 struct Seen {
@@ -156,11 +158,7 @@ fn price(
     seen: &[Seen],
     percents: &[i64],
 ) -> Option<(Option<i64>, Kind)> {
-    let only = |kinds: &[Kind]| {
-        let mut found = seen.iter().filter(|s| kinds.contains(&s.kind));
-        let first = found.next()?.cents;
-        found.all(|s| s.cents == first).then_some(first)
-    };
+    let seen: Vec<&Seen> = seen.iter().filter(|s| s.kind != Kind::Beside).collect();
     let here: Vec<Kind> = seen
         .iter()
         .filter(|s| s.cents == now)
@@ -183,7 +181,7 @@ fn price(
         let at = seen.iter().position(|s| s.cents == now)?;
         let beside: Vec<&Seen> = [at.checked_add(1), at.checked_sub(1)]
             .into_iter()
-            .filter_map(|at| seen.get(at?))
+            .filter_map(|at| seen.get(at?).copied())
             .collect();
         let piece = beside.iter().find(|s| s.kind == Kind::Piece);
         // No other amount: it is sold by the metre.
@@ -199,8 +197,14 @@ fn price(
                 seen.iter()
                     .any(|s| s.cents == *was && s.kind == Kind::Plain)
             });
-            let pays = old.or_else(|| only(&[Kind::Plain, Kind::Piece]));
-            (pays, Kind::OnCondition)
+            // Whoever does nothing for it pays more.
+            let mut more = seen
+                .iter()
+                .filter(|s| matches!(s.kind, Kind::Plain | Kind::Piece) && s.cents > now)
+                .map(|s| s.cents);
+            let first = more.next();
+            let one = first.filter(|first| more.all(|cents| cents == *first));
+            (old.or(one), Kind::OnCondition)
         })
 }
 
@@ -220,6 +224,18 @@ fn to_the_button(near: &str) -> &str {
         }
     }
     &near[..at]
+}
+
+/// Shipping and "from … on" by the words right around an amount. "9,99 € zzgl. Versand" is a price.
+fn is_beside(before: &str, after: &str) -> bool {
+    let shipping = ["versand", "liefer", "shipping", "delivery", "porto"];
+    let (before, after) = (before.to_lowercase(), after.to_lowercase());
+    let after = after.trim_start();
+    let last = before.split_whitespace().last();
+    shipping
+        .iter()
+        .any(|w| before.contains(w) || after.starts_with(w))
+        || matches!(last, Some("ab" | "from" | "über" | "over"))
 }
 
 fn on_condition(line: &str) -> bool {
@@ -322,6 +338,8 @@ fn kind(near: &str, begin: usize, end: usize) -> Kind {
     let to = near[end..].find('\n').map_or(near.len(), |at| end + at);
     if on_condition(&near[from..to]) {
         Kind::OnCondition
+    } else if is_beside(&near[from..begin], &near[end..to]) {
+        Kind::Beside
     } else {
         Kind::Plain
     }
@@ -449,6 +467,18 @@ mod tests {
         ] {
             assert_eq!(cost(near, "17.99", json!({})).0, json!(19.99), "{near}");
         }
+        // Shipping never becomes the price: without the usual price on the page there is none.
+        for more in [
+            "Versand 4,95 €",
+            "Versandkostenfrei ab 39 €",
+            "49,95 € Versand",
+            "12,00 €",
+        ] {
+            let near = format!("Kopfhörer\n29,99 € mit Code SOUND\n{more}\nIn den Warenkorb");
+            assert_eq!(cost(&near, "29.99", json!({})).0, Value::Null, "{near}");
+        }
+        let near = "Kopfhörer\n39,99 € zzgl. Versand\n29,99 € mit Code SOUND\nVersand 4,95 €";
+        assert_eq!(cost(near, "29.99", json!({})).0, json!(39.99));
     }
 
     #[test]
