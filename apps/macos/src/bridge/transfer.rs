@@ -4,7 +4,7 @@
 //! Nothing is ever replaced. The server deletes the Orbi's copy only after `finish` said yes.
 
 use super::{Access, Failure, Head, PAUSED_TEXT, Starts, expand};
-use crate::folder::Folder;
+use crate::folder::{Folder, settle};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -348,7 +348,7 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
         ));
     };
     // On the disk first, then read back from it.
-    part.sync_all().map_err(|error| error.to_string())?;
+    settle(&part).map_err(|error| error.to_string())?;
     let meta = part.metadata().map_err(|error| error.to_string())?;
     let same = meta.len() == wanted.size
         && sha1(part.try_clone().map_err(|error| error.to_string())?)? == wanted.sum;
@@ -362,8 +362,8 @@ fn finish(request: &Value, access: &Access, paused: &dyn Fn() -> bool) -> Result
     if paused() {
         return Err(Failure(403, PAUSED_TEXT.into()));
     }
-    part.set_permissions(fs::Permissions::from_mode(0o644))
-        .map_err(|error| error.to_string())?;
+    // A drive without rights must not stop a file that is there and checked.
+    let _ = part.set_permissions(fs::Permissions::from_mode(0o644));
     for number in 1..=NAMES {
         let name = candidate(&target.path, number);
         if target.folder.has(name_of(&name)) {

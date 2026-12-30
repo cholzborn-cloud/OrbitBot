@@ -774,15 +774,21 @@ async fn release(app: &Arc<App>, mut job: Job) -> Job {
         "step": "begin", "check": true, "id": job.id, "path": path,
         "size": job.size, "sha1": job.sha1,
     });
-    match send(app, &socket, &check, patience(job.size)).await {
-        Ok(answer) if answer["done"] == true => {}
-        Ok(_) => {
-            return give_up_for_good(
-                job,
-                "Die Kopie auf dem Mac liegt nicht mehr an ihrem Ort; die Datei bleibt beim Orbi.",
-            );
+    let gone = match send(app, &socket, &check, patience(job.size)).await {
+        Ok(answer) => answer["done"] != true,
+        // The whole folder went. A drive under /Volumes may only be unplugged: that one is asked again.
+        Err(mac::MacError::Bridge(404, why))
+            if why.starts_with("Folder not found") && !path.starts_with("/Volumes/") =>
+        {
+            true
         }
         Err(_) => return later(job, 30, "Zum Aufräumen fehlt der Mac."),
+    };
+    if gone {
+        return give_up_for_good(
+            job,
+            "Die Kopie auf dem Mac liegt nicht mehr an ihrem Ort; die Datei bleibt beim Orbi.",
+        );
     }
     let bot = job.bot.clone();
     let mut remove = job.clone();

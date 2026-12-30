@@ -12,6 +12,8 @@ struct Faults {
     wrong_sum: bool,
     full: bool,
     old_app: bool,
+    /// The folder of the arrived file was moved or deleted.
+    no_folder: bool,
     /// Appended to this file when the first piece arrives.
     change: Option<PathBuf>,
 }
@@ -70,6 +72,9 @@ impl Mac {
                 .get(&path)
                 .is_some_and(|bytes| crate::attachments::sha1_hex(bytes) == sum)
         };
+        if self.faults.no_folder && request["check"] == true {
+            return Some((404, json!({ "error": format!("Folder not found: {path}") })));
+        }
         if have(&self.files) {
             return Some((200, json!({ "done": true, "path": path })));
         }
@@ -773,6 +778,42 @@ async fn a_copy_that_left_the_mac_or_a_replaced_file_is_not_deleted() {
     run_due(&again).await;
     assert_eq!(rig.now(&job).state, State::Done);
     assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
+}
+
+#[tokio::test]
+async fn a_folder_that_left_the_mac_ends_the_job_but_an_unplugged_drive_does_not() {
+    for unplugged in [false, true] {
+        let rig = rig();
+        let file = rig.file("a.bin", 100);
+        let _mac = connect(&rig.app, &rig.mac);
+        rig.app.run_for_test(BOT);
+        let job = rig.job(&file);
+        rig.pass().await;
+        let mut there = rig.now(&job);
+        assert_eq!(there.state, State::Verified, "{}", there.note);
+        if unplugged {
+            there.path = Some("/Volumes/Stick/out.bin".into());
+            save(&rig.app.cfg.data_dir, &there).unwrap();
+        }
+        lock(&rig.mac).faults.no_folder = true;
+        let again = test_app_in_same(&rig);
+        let _mac = connect(&again, &rig.mac);
+        run_due(&again).await;
+        let left = rig.now(&job);
+        if unplugged {
+            assert_eq!(left.state, State::Verified);
+            assert!(left.retry_at > now() && left.retry_at < i64::MAX);
+        } else {
+            assert_eq!(left.state, State::Failed);
+            assert!(
+                left.note.contains("nicht mehr an ihrem Ort"),
+                "{}",
+                left.note
+            );
+            assert_eq!(left.retry_at, i64::MAX, "no further try on its own");
+        }
+        assert!(file.exists() && rig.link(&job).exists());
+    }
 }
 
 #[test]
