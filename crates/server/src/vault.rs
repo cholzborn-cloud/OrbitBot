@@ -1982,6 +1982,14 @@ impl crate::runner::App {
         key_spec(program)?;
         if let Some(entry) = self.db.vault_entry_by_name(&program_entry(program)) {
             self.vault.delete(&self.db, &entry.id)?;
+            if crate::refresh::renews(program) {
+                // The program runs on its login again. A mark was about the key, and a login that was
+                // refused meanwhile was not reported (`login_renewal_said`): the next renewal asks again.
+                self.clear_auth_failed(program);
+                self.db
+                    .set_meta(&format!("auth_renew_dead:{program}"), "")
+                    .report("forget a refused login");
+            }
         }
         self.forget_reviewer_model();
         if self.pc.has_own_programs() {

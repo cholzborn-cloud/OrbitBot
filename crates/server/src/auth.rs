@@ -1567,7 +1567,7 @@ impl App {
                 self.db
                     .set_meta(&dead_key, &hash(&login))
                     .report("remember a refused login");
-                self.mark_auth_failed(harness);
+                self.login_renewal_said(harness, false);
             }
             backoff(5 * 60_000);
             return;
@@ -1597,12 +1597,25 @@ impl App {
             Ok(()) => {
                 info!("auth", "{harness}: login renewed by the server");
                 backoff(60_000);
-                self.clear_auth_failed(harness);
+                self.login_renewal_said(harness, true);
             }
             Err(e) => {
                 error!("auth", "{harness}: could not store the renewed login: {e}");
                 backoff(5 * 60_000);
             }
+        }
+    }
+
+    /// What a renewal says about the program. With an API key the program does not run on the login:
+    /// then the mark belongs to the key, and only a run or a new key changes it.
+    fn login_renewal_said(&self, harness: &str, works: bool) {
+        if self.has_own_key(harness) {
+            return;
+        }
+        if works {
+            self.clear_auth_failed(harness);
+        } else {
+            self.mark_auth_failed(harness);
         }
     }
 
@@ -2869,6 +2882,44 @@ printf '\033[52G{rest}\033[39m\r\n\r\nStore this token securely.\r\n'
             json!({"harnesses":[{"id":"claude","state":"login"}]}),
         );
         assert_eq!(app.harnesses_auth_known()["cached"], false);
+    }
+
+    #[test]
+    fn a_dead_login_behind_an_api_key_does_not_reject_the_key() {
+        let app = crate::runner::test_app();
+        let codex = || {
+            let mut auth = json!({"harnesses":[{"id":"codex", "state":"ok"}]});
+            app.add_key_state(&mut auth);
+            auth["harnesses"][0].clone()
+        };
+        app.set_program_key("codex", "sk-erfunden-0001").unwrap();
+        app.login_renewal_said("codex", false);
+        assert!(!app.failed_logins().contains_key("codex"));
+        let entry = codex();
+        assert_eq!(
+            (&entry["state"], &entry["via"], &entry["keyInvalid"]),
+            (&json!("ok"), &json!("key"), &Value::Null)
+        );
+
+        // A key that a run found rejected stays so, whatever becomes of the login.
+        app.mark_auth_failed("codex");
+        app.login_renewal_said("codex", true);
+        assert_eq!(codex()["keyInvalid"], true);
+
+        // Without the key the login counts again: it is asked once more, and its answer is kept.
+        app.db
+            .set_meta("auth_renew_dead:codex", "refused-login")
+            .unwrap();
+        app.delete_program_key("codex").unwrap();
+        assert_eq!(app.db.meta("auth_renew_dead:codex").as_deref(), Some(""));
+        assert!(
+            !app.failed_logins().contains_key("codex"),
+            "the mark was about the key"
+        );
+        app.login_renewal_said("codex", false);
+        assert!(app.failed_logins().contains_key("codex"));
+        app.login_renewal_said("codex", true);
+        assert!(!app.failed_logins().contains_key("codex"));
     }
 
     /// Two programs marked at the same moment both stay in the list (review of 2026-12-17).
