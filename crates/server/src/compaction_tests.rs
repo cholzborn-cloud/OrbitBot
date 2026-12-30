@@ -14,6 +14,22 @@ fn ended(mark: Mark) -> Mark {
 }
 
 #[test]
+fn a_quick_talk_never_keeps_a_very_long_session_from_its_summary() {
+    let pause = |tokens, gave_way| {
+        let mark = Mark {
+            tokens,
+            gave_way,
+            ..Mark::default()
+        };
+        mark.pause()
+    };
+    assert_eq!(pause(150_000, 0), QUIET[0]);
+    assert_eq!(pause(150_000, 9), QUIET[2]);
+    assert_eq!(pause(PATIENT_FROM, 0), Duration::ZERO);
+    assert_eq!(pause(274_000, 9), Duration::ZERO);
+}
+
+#[test]
 fn a_new_topic_is_summed_up_much_earlier_than_one_that_goes_on() {
     let long = |tokens, topic| {
         let mark = Mark::default().after(&seen(40_000, tokens), (topic, false));
