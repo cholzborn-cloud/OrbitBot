@@ -552,8 +552,8 @@ export async function saveSettings(patch, quiet = false) {
    their way on top; they are sent one after another, each with the list it was made on (`orbiCategoriesBase`), so no
    other window or device is overwritten: the server answers 409 and the change is made again on the new list. */
 let serverSide = { categories: [], pins: null };
-const pending = [];
-const shownSide = () => pending.reduce((state, change) => change(state), serverSide);
+const pending = []; // { change, quiet, done }
+const shownSide = () => pending.reduce((state, { change }) => change(state), serverSide);
 
 async function sendSidebar(change) {
   for (let tries = 1; ; tries += 1) {
@@ -569,16 +569,23 @@ async function sendSidebar(change) {
   }
 }
 
-/** Shows the change at once and saves it after the ones before it; a refused one is taken back and said. */
-export async function changeSidebar(change) {
-  pending.push(change);
+/** Shows the change at once and saves it after the ones before it; a refused one is taken back and said (`quiet`: the caller
+ *  says it). Resolves to the error of this change, or null once it is saved. */
+export function changeSidebar(change, quiet = false) {
+  const saved = new Promise(done => { pending.push({ change, quiet, done }); });
   store.set(shownSide());
-  if (pending.length > 1) return; // the running send goes on with it
+  if (pending.length === 1) sendPending(); // else the running send goes on with it
+  return saved;
+}
+async function sendPending() {
   while (pending.length) {
-    try { await sendSidebar(pending[0]); }
-    catch (error) { toast(germanError(error), true); }
+    const { change, quiet, done } = pending[0];
+    let failed = null;
+    try { await sendSidebar(change); }
+    catch (error) { failed = error; if (!quiet) toast(germanError(error), true); }
     pending.shift();
     store.set(shownSide());
+    done(failed);
   }
 }
 
