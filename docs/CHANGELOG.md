@@ -55,6 +55,7 @@
 
 ### Fixed
 
+- Bold inside italics, and the other way round, shows without raw stars, also while the text is being written
 - If both are in "Auto", an Orbi you asked can have another one search the chats or read a direct chat without a card, as
   far as it may look itself. Groups it is not in, and what two other Orbis wrote each other, still ask
 - When a handoff waits for your approval in another Orbi's chat, the chat you asked in says so and leads there

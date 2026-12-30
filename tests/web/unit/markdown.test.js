@@ -165,6 +165,54 @@ describe('streaming', () => {
     expect(answer.el.querySelector('strong').textContent).toBe('bold');
   });
 
+  // B035: "I *went** to the cinema": the corrected sentence of a pupil stood there with raw stars.
+  it('puts bold into italics and the other way round, without a raw star', () => {
+    const cases = {
+      '*Yesterday I **went** to the cinema … happy.*': '<em>Yesterday I <strong>went</strong> to the cinema … happy.</em>',
+      '*We **watched** it and **go** next **week.***': '<em>We <strong>watched</strong> it and <strong>go</strong> next <strong>week.</strong></em>',
+      '**a *b* c**': '<strong>a <em>b</em> c</strong>',
+      '**a *b***': '<strong>a <em>b</em></strong>',
+      '***beides***': '<strong><em>beides</em></strong>',
+      '***a** b*': '<em><strong>a</strong> b</em>',
+      '***a* b**': '<strong><em>a</em> b</strong>',
+      '_a __b__ c_': '<em>a <strong>b</strong> c</em>',
+      '__a _b___': '<strong>a <em>b</em></strong>',
+      '**a _b_ ~~c~~ d**': '<strong>a <em>b</em> <s>c</s> d</strong>',
+      '~~a **b** c~~': '<s>a <strong>b</strong> c</s>',
+      '*a `x*y` **b***': '<em>a <code class="markdown__inline-code">x*y</code> <strong>b</strong></em>',
+      '*a* und **b**, *c **d***': '<em>a</em> und <strong>b</strong>, <em>c <strong>d</strong></em>',
+    };
+    for (const [text, html] of Object.entries(cases)) expect(inlineMarkdown(text), text).toBe(html);
+    expect(plainPreview('*Yesterday I **went** to the **cinema.***')).toBe('Yesterday I went to the cinema.');
+  });
+
+  it('leaves marks that are no emphasis as they are', () => {
+    for (const text of ['2 * 3 * 4', '5 ** 2', 'snake_case_name', '__init', 'a * b', '*.js und *.css', 'Note 2* offen', '****'])
+      expect(inlineMarkdown(text, { paths: false }), text).toBe(text);
+    expect(inlineMarkdown('\\*kein Kursiv\\*')).toBe('*kein Kursiv*');
+    expect(inlineMarkdown('**a *b**')).toBe('<strong>a *b</strong>');
+    expect(inlineMarkdown('*a **b*')).toBe('<em>a **b</em>');
+  });
+
+  it('a long text full of marks is drawn at once', () => {
+    const start = performance.now();
+    for (const text of ['a *b '.repeat(20000), '*'.repeat(20000), 'a **b *c '.repeat(10000), `${'*'.repeat(500)}a`, 'a *b* **c** '.repeat(5000)]) { inlineMarkdown(text); repairMarkdown(text); }
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it('never flashes a raw mark while an answer is being written', () => {
+    const texts = [
+      '*Yesterday I **went** to the cinema, and it was **great.*** So **good**.', 'Das ist ***sehr* wichtig** und ***noch** mehr*.', '_Ich **war** da_ und __hier _auch___ ~~nie *mehr*~~.',
+      '- **Erstens:** *a **b***\n- *Zweitens **c** d*\n- **drittens**', '> *Zitat **fett***\n> weiter **so**', '## *Kopf **fett***\nText *kursiv **fett***',
+      '| **A** | *B **c*** |\n| --- | --- |\n| *d **e*** | **f** |', '1. *a **b***\n2. **c *d***', '`a*b` und *k `c**d` **e***',
+    ];
+    for (const text of texts) for (let end = 1; end <= text.length; end++) {
+      const part = text.slice(0, end), el = mount(markdownHtml(repairMarkdown(part), { paths: false }));
+      el.querySelectorAll('code').forEach(code => code.remove());
+      expect(el.textContent, JSON.stringify(part)).not.toMatch(/[*_~`]/);
+    }
+  });
+
   it('new blocks fade in while streaming, not with reduced motion', () => {
     const answer = createMarkdown({ text: 'a', streaming: true });
     document.body.append(answer.el);

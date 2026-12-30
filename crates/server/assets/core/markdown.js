@@ -13,7 +13,7 @@ import { t } from './i18n.js';
 import { codeBlockHtml, handleCodeBlockClick } from './code-block.js';
 import { MARKS } from './brand-marks.js';
 import { byDomain, hostOf, logoSrc, siteLabel } from './brand-logos.js';
-import { texToMathml, sentenceMathAt, blockMathAt, mathAsText, withoutMath } from './math.js';
+import { texToMathml, sentenceMathAt, blockMathAt, mathAsText } from './math.js';
 import { mermaidSvg } from './diagram.js';
 
 const safeUrl = value => { try { const url = new URL(value); return url.protocol === 'https:' ? esc(url.href) : '#'; } catch { return '#'; } };
@@ -104,12 +104,79 @@ export function pathChipHtml(raw, label) {
   return `<code class="markdown__inline-code" data-slot="markdown-path" data-path="${esc(path)}" role="button" tabindex="0" title="${esc(path)}" aria-label="${esc(t('Pfad kopieren', 'Copy path'))}: ${esc(label || name)}">${svg(chipIcon(path), 14)}<span data-slot="markdown-path-text">${text}</span></code>`;
 }
 
+const wordChar = char => !!char && /[\p{L}\p{N}]/u.test(char);
+// The target of a link, "](https://…)" or "](datei:…)": marks inside it are part of the address.
+const LINK_TARGET = /\]\((?:[^()\n]|\([^()\n]*\))*\)/y;
+/** What stands at `i` and never holds emphasis marks (an escaped mark, inline code, a formula, a link's address): its length, else 0. */
+function solidAt(text, i, math) {
+  const char = text[i];
+  if (math && (char === '$' || (char === '\\' && text[i + 1] === '('))) { const formula = sentenceMathAt(text, i); if (formula) return formula.length; }
+  if (char === '\\') return 2;
+  if (char === '`') { const end = text.indexOf('`', i + 1); return end > i + 1 ? end + 1 - i : 0; }
+  if (char === ']') { LINK_TARGET.lastIndex = i; const target = LINK_TARGET.exec(text); return target ? target[0].length : 0; }
+  return 0;
+}
+/** The run of equal marks ("*", "**", "***", "__", "~~") at `i`: its length and whether it may open or close, as in CommonMark; "_" not inside a word. */
+function markRun(text, i, from = 0) {
+  const char = text[i];
+  let size = 1;
+  while (text[i + size] === char) size++;
+  const before = i > from ? text[i - 1] : '', after = text[i + size] || '', solo = char === '~' && size !== 2;
+  return {
+    char, size,
+    opens: !solo && !!after && !/\s/.test(after) && !(char === '_' && wordChar(text[i - 1])),
+    closes: !solo && !!before && !/\s/.test(before) && !(char === '_' && wordChar(after)),
+  };
+}
+/**
+ * Lets a run close marks in `open` ([{ char, size }], the innermost last) and then open what is left of it. Bold in italics works both
+ * ways, and "***" closes or opens both at once. Returns how many characters it used until the outermost mark was closed (-1: it is
+ * still open) and whether everything matched without a mark left over.
+ */
+function applyRun(open, run) {
+  let left = run.size, clean = true;
+  while (run.closes && left && open.length) {
+    const same = open.map((mark, at) => ({ ...mark, at })).filter(mark => mark.char === run.char).reverse();
+    if (!same.length) break;
+    let sum = 0, count = 0;
+    while (count < same.length && sum < left) sum += same[count++].size;
+    let hit = same[0];
+    if (sum !== left) {
+      const exact = same.find(mark => mark.size === left);
+      if (exact) hit = exact;
+      else if (hit.size > 2 && left < hit.size) { open.length = hit.at + 1; open[hit.at] = { char: hit.char, size: hit.size - left }; left = 0; break; }
+      else if (hit.size > left) break;
+    }
+    if (hit.at < open.length - 1) clean = false;
+    open.length = hit.at; left -= hit.size;
+    if (!open.length) return { used: run.size - left, clean: clean && !left };
+  }
+  if (left && run.opens) open.push({ char: run.char, size: left });
+  return { used: -1, clean };
+}
+/** Where the mark of `size` characters whose content starts at `from` is closed: { end, clean } (end: the closing mark's first character); end -1: nowhere, `closers` says whether any mark of its kind could close at all. */
+function closingMark(text, from, char, size, math) {
+  const open = [{ char, size }];
+  let clean = true, closers = false;
+  for (let i = from; i < text.length;) {
+    const solid = solidAt(text, i, math);
+    if (solid) { i += solid; continue; }
+    if (!'*_~'.includes(text[i])) { i++; continue; }
+    const run = markRun(text, i, from), done = applyRun(open, run);
+    clean &&= done.clean;
+    closers ||= run.char === char && run.closes;
+    if (done.used >= 0) return { end: i + done.used - size, clean };
+    i += run.size;
+  }
+  return { end: -1, clean: false, closers };
+}
+
 /** Inline markdown → HTML. options.paths (default true): path chips; options.sourceChips: chat links, a word in the accent colour (bare URLs show the site's name). */
 export function inlineMarkdown(text, options = {}) {
   const paths = options.paths !== false;
   let out = '', plain = '';
   const flush = () => { if (plain) out += esc(plain); plain = ''; };
-  const word = char => !!char && /[\p{L}\p{N}]/u.test(char);
+  const word = wordChar, hopeless = new Set();
   for (let i = 0; i < text.length;) {
     const char = text[i];
     // A formula first, so "_" and "*" inside it are not emphasis; "$$…$$" in a sentence is a block formula of its own.
@@ -127,20 +194,20 @@ export function inlineMarkdown(text, options = {}) {
       const file = FILE_NAME.exec(text);
       if (file && !PRODUCT.test(file[0]) && !/^[\d.]+$/.test(file[0])) { flush(); out += pathChipHtml(file[0]); i += file[0].length; continue; }
     }
-    const pair = text.slice(i, i + 2);
-    if (['**', '__', '~~'].includes(pair)) {
-      const end = text.indexOf(pair, i + 2);
-      if (end > i + 2 && !/\s/.test(text[i + 2]) && !/\s/.test(text[end - 1]) && !(pair === '__' && word(text[i - 1]))) {
-        flush(); const tag = pair === '~~' ? 's' : 'strong'; out += `<${tag}>${inlineMarkdown(text.slice(i + 2, end), options)}</${tag}>`; i = end + 2; continue;
+    if (char === '*' || char === '_' || char === '~') {
+      const run = markRun(text, i);
+      // "***a** b*" is italics around bold, "***a* b**" the other way round: the reading in which every mark finds its partner wins.
+      const found = run.opens && !hopeless.has(char) ? (run.size === 1 ? [1] : run.size === 2 ? [2] : [2, 1])
+        .map(size => ({ size, ...closingMark(text, i + size, char, size, options.math !== false) })) : [];
+      // No mark of this kind closes from here on: later ones are text without looking again.
+      if (found.length && found.every(one => one.end < 0 && !one.closers)) hopeless.add(char);
+      const mark = found.find(one => one.clean) || found.find(one => one.end >= 0);
+      if (mark) {
+        flush(); const tag = char === '~' ? 's' : mark.size === 2 ? 'strong' : 'em';
+        out += `<${tag}>${inlineMarkdown(text.slice(i + mark.size, mark.end), options)}</${tag}>`; i = mark.end + mark.size; continue;
       }
-    }
-    if ((char === '*' || char === '_') && text[i + 1] !== char && text[i + 1] && !/\s/.test(text[i + 1]) && !(char === '_' && word(text[i - 1]))) {
-      let end = -1;
-      for (let j = i + 1; j < text.length; j++) {
-        if (text[j] === '\\') { j++; continue; }
-        if (text[j] === char && text[j - 1] && !/\s/.test(text[j - 1]) && !(char === '_' && word(text[j + 1]))) { end = j; break; }
-      }
-      if (end > i + 1) { flush(); out += `<em>${inlineMarkdown(text.slice(i + 1, end), options)}</em>`; i = end + 1; continue; }
+      // Marks that cannot open anything stay text as one run, so a long line of them is not looked at again and again.
+      if (!run.opens && char !== '~') { plain += char.repeat(run.size); i += run.size; continue; }
     }
     if (char === '!' && text[i + 1] === '[') {
       const match = IMAGE_LINK.exec(text.slice(i));
@@ -279,25 +346,62 @@ export function parseBlocks(text, options = {}) {
   return blocks;
 }
 
+// Where the last piece of text that is written on its own begins: a list item, a heading, a table cell, a quote, a paragraph.
+const PIECE = /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s?)/;
+function lastPiece(text) {
+  const lines = text.split('\n');
+  let start = 0, at = 0;
+  for (const [index, line] of lines.entries()) {
+    const mark = PIECE.exec(line);
+    if (!line.trim() || (index && /^\s*#{1,6}\s/.test(lines[index - 1]))) start = at;
+    if (mark && !(/^\s*>/.test(line) && index && /^\s*>/.test(lines[index - 1]))) start = at + mark[0].length;
+    if (/^\s*\|/.test(line)) start = at + line.search(/(?<!\\)\|(?!.*(?<!\\)\|)/) + 1;
+    at += line.length + 1;
+  }
+  return start;
+}
+
 /**
  * Closes what a half-streamed answer left open, so it renders like the finished text:
- * an unclosed code fence, inline code, bold, italic or strike in the last paragraph, and a
- * dangling "[text](" link. Used while streaming.
+ * an unclosed code fence, inline code, bold, italic or strike (also inside each other) in the last piece of text, and a
+ * dangling "[text](" link. A mark that has just arrived and has nothing behind it yet waits unseen. Used while streaming.
  */
 export function repairMarkdown(text) {
-  let value = String(text || '');
+  const value = String(text || '');
   const fences = value.match(/^\s*(```|~~~)/gm) || [];
   if (fences.length % 2) return value; // an open fence renders to the end by itself
   const lastBreak = value.lastIndexOf('\n\n');
   const head = value.slice(0, lastBreak + 1);
-  let tail = value.slice(lastBreak + 1).replace(/\[([^\]]*)\]\([^)\s]*$/, '$1').replace(/\[([^\]]*)$/, '$1');
-  const outside = withoutMath(tail.replace(/`[^`]*`/g, ''));
-  if ((tail.match(/`/g) || []).length % 2) tail += '`';
-  for (const mark of ['**', '__', '~~']) if ((outside.split(mark).length - 1) % 2) tail = `${tail.replace(/\s+$/, '')}${mark}`;
-  const single = outside.replace(/\*\*|__/g, '');
-  if ((single.match(/(^|[^\w*])\*(?=\S)/g) || []).length > (single.match(/\S\*(?!\w)/g) || []).length) tail = `${tail.replace(/\s+$/, '')}*`;
-  value = head + tail;
-  return value;
+  const tail = value.slice(lastBreak + 1).replace(/\[([^\]]*)\]\([^)\s]*$/, '$1').replace(/\[([^\]]*)$/, '$1');
+  const from = lastPiece(tail);
+  let piece = tail.slice(from), code = '';
+  const open = [];
+  for (let i = 0; i < piece.length;) {
+    const solid = solidAt(piece, i, true);
+    if (solid) {
+      if (i + solid > piece.length) piece = piece.slice(0, i); // a lone "\" at the end: what it escapes comes next
+      i += solid; continue;
+    }
+    // A block formula of several lines, or one that is still being written: no marks inside.
+    if (piece.startsWith('$$', i)) { const end = piece.indexOf('$$', i + 2); if (end < 0) break; i = end + 2; continue; }
+    if (piece[i] === '`') {
+      const ticks = /^`+/.exec(piece.slice(i))[0].length;
+      if (i + ticks === piece.length) piece = piece.slice(0, i); else code = '`';
+      break;
+    }
+    if (!'*_~'.includes(piece[i])) { i++; continue; }
+    const run = markRun(piece, i);
+    if (i + run.size === piece.length) {
+      // The last mark may be half of a longer one: it is taken away, and what is open is closed below.
+      if (!(run.char === '_' && wordChar(piece[i - 1])) || open.some(mark => mark.char === '_')) piece = piece.slice(0, i);
+      break;
+    }
+    applyRun(open, run);
+    i += run.size;
+  }
+  const marks = open.reverse().map(mark => mark.char.repeat(mark.size)).join('');
+  if (code || marks) piece = `${code ? piece : piece.trimEnd()}${code}${marks}`;
+  return head + tail.slice(0, from) + piece;
 }
 
 /**
