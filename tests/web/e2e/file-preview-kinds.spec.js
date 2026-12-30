@@ -77,7 +77,7 @@ for (const theme of ['light', 'dark']) {
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/json-${theme}.png` });
       await next();
       const running = dialog.locator('iframe.fp-frame'); // HTML runs, but only in a frame of its own (html-preview.spec.js)
-      await expect(running).toHaveAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+      await expect(running).toHaveAttribute('sandbox', 'allow-forms allow-scripts allow-pointer-lock');
       await expect(running.contentFrame().locator('h1')).toHaveText('Seite');
       await expect(dialog.locator('.chat-preview script, .chat-preview h1')).toHaveCount(0);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/html-${theme}.png` });
@@ -163,6 +163,41 @@ test('the PDF under the "Öffnen mit" menu hides while the menu is open, then sh
   await page.keyboard.press('Escape');
   await expect(page.locator('.context-menu__menu')).toHaveCount(0);
   await expect(frame).toHaveCSS('visibility', 'visible');
+  await expect(frame).not.toHaveAttribute('data-under-popover');
+});
+
+test('in full screen the "Öffnen mit" menu opens over the page, and closes with the full screen', async ({ page }) => {
+  await open(page, {
+    native: () => { window.__TAURI__ = { core: { invoke: async command => command === 'file_open_with_apps' ? { blocked: false, apps: [{ name: 'Safari', path: '/Applications/Safari.app', default: true }] } : null } }; },
+  });
+  await page.locator('.chat-doc[data-preview="fp-html"]').click();
+  const dialog = page.locator('.fp-dialog'), frame = dialog.locator('iframe.fp-frame'), full = dialog.locator('[data-fp-page="full"]'), button = dialog.locator('[data-fp="open-with"]');
+  await expect(frame.contentFrame().locator('h1')).toHaveText('Seite');
+  test.skip(!(await full.count()), 'this browser has no full screen for pages');
+  const rows = page.locator('.context-menu__menu [role="menuitem"]');
+  const filled = () => page.evaluate(() => !!(document.fullscreenElement || document.webkitFullscreenElement));
+  await button.click();
+  await expect(page.locator('body > .popover')).toHaveCount(1); // without full screen it hangs where every menu does
+  await button.click();
+  await expect(rows).toHaveCount(0);
+  await full.click();
+  await expect.poll(filled).toBe(true);
+  await button.click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('.fp-dialog > .popover')).toHaveCount(1);
+  expect(await rows.first().evaluate(row => { const r = row.getBoundingClientRect(); return row.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.locator('h2')).toHaveText('seite.html');
+  await expect(page.locator('.context-menu__menu [role="menuitem"]:focus')).toHaveCount(1); // the arrow stayed in the menu
+  await button.click();
+  await expect(rows).toHaveCount(0);
+  await expect(frame).not.toHaveAttribute('data-under-popover');
+  await button.click();
+  await expect(rows).toHaveCount(2);
+  await page.evaluate(() => (document.exitFullscreen || document.webkitExitFullscreen).call(document));
+  await expect.poll(filled).toBe(false);
+  await expect(rows).toHaveCount(0);
   await expect(frame).not.toHaveAttribute('data-under-popover');
 });
 

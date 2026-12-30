@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import prelude from '../../../crates/server/assets/preview-prelude.js?raw';
 import { CSV_MAX_COLUMNS, CSV_MAX_ROWS, csvRows, decodeText, fileSizeLabel, fillPreview, prettyJson, previewKind } from '../../../crates/server/assets/core/file-preview.js';
 
 afterEach(() => { document.body.innerHTML = ''; });
@@ -95,7 +96,7 @@ describe('fillPreview is safe', () => {
       const box = document.body.appendChild(document.createElement('div'));
       await fillPreview(box, { id: 'b', name: 'p.html', mediaType: 'text/html', size: html.length }, { page });
       const frame = box.querySelector('iframe');
-      expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-pointer-lock');
+      expect(frame.getAttribute('sandbox')).toBe('allow-forms allow-scripts allow-pointer-lock');
       expect(frame.getAttribute('src')).toBe('/api/attachments/b/preview');
       expect(frame.hasAttribute('allow')).toBe(false);
       expect(box.querySelector('script, p')).toBeNull();
@@ -103,6 +104,30 @@ describe('fillPreview is safe', () => {
       expect(box.querySelector('iframe')).toBeNull();
       expect(window.__pwn).toBeUndefined();
     } finally { globalThis.fetch = original; page.running?.stop(); }
+  });
+  it('a form reaches the submit handler of the page inside that frame', async () => {
+    const page = {}, box = document.body.appendChild(document.createElement('div'));
+    await fillPreview(box, { id: 'f', name: 'p.html', mediaType: 'text/html', size: 5 }, { page });
+    const sandbox = box.querySelector('iframe').getAttribute('sandbox');
+    page.running.stop();
+    const heard = new Promise(done => { addEventListener('message', event => { if (event.data === 'submit') done(true); }); setTimeout(() => done(false), 2000); });
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', sandbox);
+    frame.srcdoc = `<form onsubmit="event.preventDefault();parent.postMessage('submit','*')"><button id="go"></button></form><script>go.click()</script>`;
+    document.body.append(frame);
+    expect(await heard).toBe(true);
+  });
+  it('a link to elsewhere stays in the page and is told as missing; one within the page or with its own handler is not', async () => {
+    const words = [], frame = document.createElement('iframe');
+    addEventListener('message', event => { if (event.source === frame.contentWindow && event.ports[0]) event.ports[0].onmessage = ({ data }) => words.push(data); });
+    frame.setAttribute('sandbox', 'allow-scripts');
+    const run = ids => { frame.srcdoc = `<script>${prelude}</script><a id="out" href="http://127.0.0.1:9/">a</a><a id="down" href="#x">b</a><a id="own" href="http://127.0.0.1:9/" onclick="event.preventDefault()">c</a><p id="x"></p><script>for(const id of ${JSON.stringify(ids)})document.getElementById(id).click()</script>`; };
+    run(['down', 'own']);
+    document.body.append(frame);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(words).toEqual([]);
+    run(['out', 'out']);
+    await expect.poll(() => words).toEqual(['missing', 'missing']);
   });
   it('an office file is a card with no frame in the browser', async () => {
     const box = document.body.appendChild(document.createElement('div'));

@@ -75,4 +75,15 @@
   // While the pointer is caught, Escape belongs to the browser: it lets the pointer go.
   addEventListener('keydown', event => { if (event.key === 'Escape' && event.isTrusted && !document.pointerLockElement) port1.postMessage('escape'); }, true);
   addEventListener('securitypolicyviolation', event => { if (/^(script|style|img|font|media|connect)-src/.test(event.effectiveDirective)) port1.postMessage('missing'); });
+  // A link to anywhere else leads nowhere: the browser would show its own error page and the page would start again without what was
+  // done in it. So it stays, and the window says that something is missing. A link within the page and one the page handles itself go on.
+  addEventListener('click', event => {
+    const link = !event.defaultPrevented && event.target.closest?.('a[href], area[href]');
+    if (!link) return;
+    let to;
+    try { to = new URL(link.getAttribute('href'), location.href); } catch { return; }
+    if (!/^https?:$/.test(to.protocol) || to.href.split('#')[0] === location.href.split('#')[0]) return;
+    event.preventDefault();
+    port1.postMessage('missing');
+  });
 })();

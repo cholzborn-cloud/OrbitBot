@@ -308,7 +308,7 @@ fn attachments_upload_download_delete_and_reach_the_prompt() {
     assert_eq!(status, 200);
     assert!(head.contains("content-type: text/html; charset=utf-8"));
     assert!(head.contains(
-        "content-security-policy: sandbox allow-scripts allow-pointer-lock; default-src 'none';"
+        "content-security-policy: sandbox allow-forms allow-scripts allow-pointer-lock; default-src 'none';"
     ));
     assert!(!head.contains("allow-same-origin"));
     assert!(body.ends_with(b"<script>alert(1)</script>"));

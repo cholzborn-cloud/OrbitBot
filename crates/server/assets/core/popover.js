@@ -133,7 +133,10 @@ export function openPopover(content, anchor, options = {}) {
     el.dataset.orbiOverlay = '';
     for (const token of ['--accent', '--accent-foreground']) el.style.setProperty(token, colors.getPropertyValue(token));
   }
-  document.body.append(el);
+  // In full screen the browser draws only what is inside the element that fills it (the file preview's window). Not in a
+  // video that fills the screen by itself: what is put into one is never drawn.
+  const full = document.fullscreenElement || document.webkitFullscreenElement;
+  (full && full !== source && full.contains(source) ? full : document.body).append(el);
   if (anchor?.setAttribute) anchor.setAttribute('aria-expanded', 'true');
   placePopover(el, anchor, options);
   if (!reduced()) {
