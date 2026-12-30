@@ -57,6 +57,8 @@ const ERROR_CODES = {
   folder_busy: t('Es werden gerade zu viele Ordner hochgeladen. Warte kurz und versuch es noch einmal.', 'Too many folders are uploading right now. Wait a moment and try again.'),
   upload_unknown: t('Das Hochladen des Ordners wurde beendet. Wähle den Ordner noch einmal.', 'The folder upload has ended. Choose the folder again.'),
   attachment_is_folder: t('Ein Ordner lässt sich nicht herunterladen.', 'A folder cannot be downloaded.'),
+  preview_not_html: t('Nur eine HTML-Datei lässt sich als Seite öffnen.', 'Only an HTML file opens as a page.'),
+  preview_frame_only: t('Diese Vorschau öffnet sich nur in OrbitBot.', 'This preview only opens inside OrbitBot.'),
   draft_attachment_folder: t('Ein Ordner kann nicht mit einer Nachricht nach außen gehen. Sende einzelne Dateien.', 'A folder cannot go out with a message. Send single files.'),
   relayed_private: t('Ein anderer Orbi hat darum gebeten. Das geht erst, wenn du es im Chat erlaubst.', 'Another Orbi asked for this. It only works once you allow it in the chat.'),
   outside_run: t('Das hat eine Mail oder ein Dienst von außen angestoßen. Andere Chats bleiben dabei zu.', 'A mail or an outside service started this. Other chats stay closed for it.'),
@@ -542,7 +544,7 @@ document.addEventListener('keydown', event => {
   items[next].focus();
 });
 
-const FOCUS_TARGETS = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]';
+const FOCUS_TARGETS = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], iframe, [tabindex="0"]';
 
 /** Keeps Tab inside a dialog: call it from the dialog's keydown handler for the Tab key. */
 export function trapFocus(event, container) {
@@ -1113,6 +1115,8 @@ export function fadeOut(element) {
   const real = element.matches('input, textarea, select') ? [element] : [...element.querySelectorAll('input, textarea, select')];
   const copies = ghost.matches('input, textarea, select') ? [ghost] : [...ghost.querySelectorAll('input, textarea, select')];
   real.forEach((field, index) => { if (!copies[index]) return; copies[index].value = field.value; copies[index].checked = field.checked; });
+  // A copied frame would load its page once more, a game would start again unseen.
+  for (const frame of ghost.querySelectorAll('iframe')) { frame.removeAttribute('src'); frame.style.visibility = 'hidden'; }
   ghost.setAttribute('aria-hidden', 'true'); ghost.setAttribute('inert', '');
   ghost.style.animation = 'none'; ghost.style.pointerEvents = 'none';
   const dialog = ghost.matches('.dialog') ? ghost : ghost.querySelector('.dialog');

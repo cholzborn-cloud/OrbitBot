@@ -302,6 +302,21 @@ fn attachments_upload_download_delete_and_reach_the_prompt() {
     assert!(head.contains("content-type: application/octet-stream"));
     assert!(head.contains("content-disposition: attachment;"));
 
+    // The same file as a running page: sealed off by its own answer, and only for HTML (ADR 51).
+    let preview = |id: &str| format!("/api/attachments/{id}/preview");
+    let (status, head, body) = server.raw("GET", &preview(html["id"].as_str().unwrap()), "", b"");
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: text/html; charset=utf-8"));
+    assert!(head.contains(
+        "content-security-policy: sandbox allow-scripts allow-pointer-lock; default-src 'none';"
+    ));
+    assert!(!head.contains("allow-same-origin"));
+    assert!(body.ends_with(b"<script>alert(1)</script>"));
+    let (status, _, _) = server.raw("GET", &preview(image_id), "", b"");
+    assert_eq!(status, 400);
+    let (status, _, _) = server.raw("GET", &preview("nothing"), "", b"");
+    assert_eq!(status, 404);
+
     for name in ["", "..%2Fx", "a%2Fb"] {
         let (status, _, _) = server.raw(
             "POST",

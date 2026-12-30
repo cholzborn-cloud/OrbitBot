@@ -80,6 +80,7 @@ mod owed;
 mod place;
 mod place_details;
 mod plugins;
+mod preview;
 mod product_page;
 mod product_variants;
 mod programs;
@@ -646,6 +647,7 @@ async fn serve(mut cfg: Config) -> Result<(), String> {
             get(download_attachment).delete(delete_attachment),
         )
         .route("/attachments/{id}/original", get(attachment_original))
+        .route("/attachments/{id}/preview", get(preview::route))
         .route("/bots/{id}/folders", post(start_folder))
         .route(
             "/bots/{id}/folders/{upload}/files",
@@ -964,6 +966,11 @@ async fn only_what_is_here(State(app): State<AppState>, req: Request, next: Next
 }
 
 async fn auth(State(app): State<AppState>, mut req: Request, next: Next) -> Response {
+    // Before the login: a page in the preview that leads itself elsewhere gets nothing of this server, and no
+    // password prompt either.
+    if preview::left_its_frame(req.headers()) {
+        return preview::left();
+    }
     let h = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -3777,14 +3784,11 @@ async fn cancel_folder(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn download_attachment(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    headers: axum::http::HeaderMap,
-) -> Res<Response> {
+/// A file of a chat with its bytes. A folder and a file that only lies on the Mac have none here.
+async fn attachment_bytes(app: &AppState, id: &str) -> Res<(db::Attachment, Vec<u8>)> {
     let a = app
         .db
-        .attachment(&id)
+        .attachment(id)
         .ok_or_else(|| not_found("Attachment"))?;
     if attachments::is_folder(&a.media_type) {
         return Err(ApiError::bad(
@@ -3804,6 +3808,15 @@ async fn download_attachment(
         .await
         .map_err(internal)?
         .map_err(|_| not_found("Attachment file"))?;
+    Ok((a, bytes))
+}
+
+async fn download_attachment(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Res<Response> {
+    let (a, bytes) = attachment_bytes(&app, &id).await?;
     let total = bytes.len();
     // Safari and the Mac app play a video only when they can ask for byte ranges.
     let range = headers
@@ -7485,8 +7498,9 @@ async fn orbi_app(
     };
     // A file belongs to the Orbi whose chat it is in.
     let owner = match pattern {
-        "/attachments/{id}" | "/attachments/{id}/original" => path
+        "/attachments/{id}" | "/attachments/{id}/original" | "/attachments/{id}/preview" => path
             .trim_end_matches("/original")
+            .trim_end_matches("/preview")
             .rsplit('/')
             .next()
             .and_then(|id| app.db.attachment(id))

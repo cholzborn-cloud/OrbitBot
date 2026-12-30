@@ -86,16 +86,23 @@ describe('fillPreview is safe', () => {
       expect(window.__pwn).toBeUndefined();
     } finally { globalThis.fetch = original; }
   });
-  it('HTML is shown as source text, never as a frame or element', async () => {
+  it('HTML runs only in a sealed-off frame of its own, never as an element of this page', async () => {
     const html = '<p>hi</p><script>window.__pwn = 4</script>';
     const original = globalThis.fetch;
     globalThis.fetch = async () => new Response(html);
+    const page = {};
     try {
       const box = document.body.appendChild(document.createElement('div'));
-      await fillPreview(box, { id: 'b', name: 'p.html', mediaType: 'text/html', size: html.length });
-      expect(box.querySelector('iframe, script, p')).toBeNull();
-      expect(box.querySelector('code').textContent).toContain('<script>');
-    } finally { globalThis.fetch = original; }
+      await fillPreview(box, { id: 'b', name: 'p.html', mediaType: 'text/html', size: html.length }, { page });
+      const frame = box.querySelector('iframe');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-pointer-lock');
+      expect(frame.getAttribute('src')).toBe('/api/attachments/b/preview');
+      expect(frame.hasAttribute('allow')).toBe(false);
+      expect(box.querySelector('script, p')).toBeNull();
+      page.running.stop();
+      expect(box.querySelector('iframe')).toBeNull();
+      expect(window.__pwn).toBeUndefined();
+    } finally { globalThis.fetch = original; page.running?.stop(); }
   });
   it('an office file is a card with no frame in the browser', async () => {
     const box = document.body.appendChild(document.createElement('div'));

@@ -228,6 +228,14 @@ mod tests {
             Navigation::Allow
         );
         assert_eq!(navigation(&url("about:blank"), port), Navigation::Allow);
+        // The frame of an HTML preview (ADR 51). A page in it cannot open a frame of its own with `srcdoc`.
+        assert_eq!(
+            navigation(
+                &url("http://127.0.0.1:7420/api/attachments/a1/preview"),
+                port
+            ),
+            Navigation::Allow
+        );
         for page in [
             "data:text/html,<h1>x</h1>",
             "blob:http://127.0.0.1:7420/1",

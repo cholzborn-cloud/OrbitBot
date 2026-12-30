@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.17 (unreleased)
+
+### Added
+
+- An Orbi built a game or a web page? A click on its card opens it right in OrbitBot, ready to play, also from the **Library** on
+  the right and on the phone, with full screen, reload and download. The page runs sealed off: it cannot reach your login, your chats,
+  other files or the internet. High scores last until the page reloads or closes
+
+### Changed
+
+- The preview of an HTML file shows the running page instead of its source text
+
 ## [0.5.16] - 2026-12-30
 
 The first public version. What OrbitBot is and what came before is in the sections below.

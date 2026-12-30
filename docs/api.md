@@ -84,6 +84,7 @@ Codes the web app and the Mac app map to German sentences:
 | `draft_not_found` / `draft_already_handled` / `no_sender` / `send_refused` / `draft_field_fixed` | 404 / 409 / 502 / 502 / 400 | Draft routes: unknown draft; already sent, discarded or being sent; no plugin can send it; the service behind the plugin, or Composio itself, refused the message (nothing went out, it can be sent again); the plugin action has no argument the changed field could fill |
 | `draft_attachment_unknown` / `draft_attachments_unsupported` / `draft_attachment_missing` / `draft_attachment_changed` / `draft_attachment_upload_failed` | 400 / 400 / 404 / 409 / 502 | A draft's `attachments` id does not exist or belongs to another Orbi (or the list is longer than 10); the plugin action has no file argument (or takes one file and got several); a stored file is gone; a stored file is no longer the one that was attached (nothing is sent); the upload to Composio failed |
 | `folder_name_invalid` / `folder_path_invalid` / `folder_empty` / `attachment_is_folder` / `draft_attachment_folder` | 400 | Folder upload: the folder name or a file path is not plain, the folder holds no file that can be sent; a folder cannot be downloaded or sent in a draft |
+| `preview_not_html` / `preview_frame_only` | 400 / 403 | `GET /api/attachments/{id}/preview`: the file is no HTML; a browser opened the address as a page of its own |
 | `folder_too_many_files` / `folder_too_large` | 413 | A folder holds more than 1000 files or 500 MB |
 | `folder_path_exists` / `folder_busy` / `upload_unknown` | 409 / 429 / 404 | The path was sent twice or a file is in the way; 16 uploads are open, or 2 for this Orbi; the upload is unknown, finished or another Orbi's |
 | `composio_key_missing` / `composio_key_invalid` / `composio_key_rejected` | 400 / 400 / 502 | The Composio key is missing, does not look like a key, or Composio refused it |
@@ -1130,6 +1131,7 @@ what the run added, and `null` for the first run of a session that is older than
 | `POST /api/bots/:id/attachments` | `?name=<encoded filename>`; raw file bytes and their `Content-Type` | `201 Attachment`; stored in that Orbi's workspace |
 | `GET /api/attachments/:id` | optional `Range: bytes=a-b` | Original bytes with stored content type and safe `Content-Disposition` (inline for images, video, audio and PDF) and `Content-Security-Policy: sandbox; default-src 'none'` (a PDF without `sandbox`, which Safari and Chrome need to show it in a frame); a single byte range answers `206` with `Content-Range`, so browsers can play videos |
 | `GET /api/attachments/:id/original` | | `{path}`: where on the user's Mac the original of a card lies ([ADR 43](adr/0043-result-files-as-cards.md)); `404` for a file without one. Read by the Mac app, which checks the file itself |
+| `GET /api/attachments/:id/preview` | | An HTML file as a running page for the frame of the preview ([ADR 51](adr/0051-html-files-run-in-the-preview.md)): `text/html` with a sandbox and a policy without any network in the answer itself, and a small script in front of the page. `400 preview_not_html` for another file, `403 preview_frame_only` when a browser opens the address as a page of its own |
 | `DELETE /api/attachments/:id` | | `{ok}`; later message copies retain their metadata; a folder is removed with everything in it |
 | `POST /api/bots/:id/folders` | `?name=<folder name>` (a plain name, like a filename) | `201 {uploadId}`; opens a folder upload |
 | `PUT /api/bots/:id/folders/:upload/files` | `?path=<relative path with />`; the file's raw bytes (at most 25 MB, may be empty) | `{stored}`; `false` for a path the server leaves out (see below) |
@@ -1168,7 +1170,8 @@ owning Orbi and stored as `<id>.<ext>` in `attachments/` of its private folder (
 each file's path. In a group, each member that takes the turn gets its own copy in its private
 folder and the path in its prompt. For an SSH computer each turn transfers a snapshot of the referenced files. Downloads send
 `X-Content-Type-Options: nosniff` and a sandbox CSP. Images render inline; HTML is served as
-`application/octet-stream` and as a download.
+`application/octet-stream` and as a download, and runs only through `/preview`. A frame that leads itself to any address of the
+server (`Sec-Fetch-Dest: iframe` and a `Sec-Fetch-Site` other than `same-origin`) gets `403` before the login is looked at.
 
 ### New SSE events
 

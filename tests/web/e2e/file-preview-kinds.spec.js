@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-// The preview window for every kind of file (package vorschau-oeffnen-mit): picture, PDF, Markdown, CSV, JSON, HTML source and
+// The preview window for every kind of file (package vorschau-oeffnen-mit): picture, PDF, Markdown, CSV, JSON, HTML and
 // an office file in one message; arrow keys leaf through them, Escape closes. The Mac app's "Öffnen mit" is checked with a
 // faked window.__TAURI__. With SHOTS_DIR set the spec also saves screenshots (light and dark).
 const SHOTS = process.env.SHOTS_DIR;
@@ -33,6 +33,7 @@ async function open(page, { native } = {}) {
   if (native) await page.addInitScript(native);
   await page.route(url => url.pathname === `/api/bots/${me.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: messages }) : route.continue());
   for (const file of FILES) await page.route(`**/api/attachments/${file.id}`, route => route.fulfill({ status: 200, contentType: file.mediaType, body: file.body }));
+  await page.route('**/api/attachments/fp-html/preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: FILES.find(file => file.id === 'fp-html').body }));
   await page.goto('/');
   await expect(page.locator('#chatColumn .chat-entry').first()).toBeVisible();
 }
@@ -75,11 +76,12 @@ for (const theme of ['light', 'dark']) {
       await expect(dialog.locator('.code-block')).toContainText('"c": true');
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/json-${theme}.png` });
       await next();
-      await expect(dialog.locator('.code-block[data-language="html"]')).toContainText('<script>');
-      await expect(dialog.locator('iframe')).toHaveCount(0);
+      const running = dialog.locator('iframe.fp-frame'); // HTML runs, but only in a frame of its own (html-preview.spec.js)
+      await expect(running).toHaveAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+      await expect(running.contentFrame().locator('h1')).toHaveText('Seite');
       await expect(dialog.locator('.chat-preview script, .chat-preview h1')).toHaveCount(0);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/html-${theme}.png` });
-      await next();
+      await dialog.locator('[data-fp="next"]').click(); // the arrow keys belong to the page now
       await expect(dialog.locator('.fp-card')).toContainText('bericht.docx');
       await expect(dialog.locator('[data-fp="open-with"]')).toHaveCount(0); // the browser has no "Open with"
       await expect(dialog.locator('a[download="bericht.docx"]')).toBeVisible();
