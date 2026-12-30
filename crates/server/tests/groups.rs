@@ -854,22 +854,78 @@ fn a_group_has_a_library_with_the_files_of_its_chat() {
     assert_eq!(t.server.get("/api/groups/nope/attachments").status, 404);
 }
 
-/// A question card would stand in the direct chat, where nobody of the group sees it.
-#[test]
-fn an_orbi_asks_a_group_in_its_text_and_not_with_a_card() {
-    let t = team();
+/// The Worker asks with a card; gives its row once the group is quiet.
+fn worker_asks(t: &Team) -> Value {
     t.say("@Worker group-question");
-    wait_row(&t.server, &t.g, "Welche Farbe, blau oder grün?");
-    let said = t.server.control("group-question.out");
-    assert!(said.contains("nur im Einzelchat"), "{said}");
     t.settle();
-    let cards = t.server.messages(&t.w);
+    let card = t.all().into_iter().find(|m| m["card"].is_object());
+    card.unwrap_or_else(|| panic!("{}", t.server.control("group-question.out")))
+}
+
+/// A question card stands in the group under its Orbi, behind a short sentence. A tap wakes the Orbi
+/// that asked and nobody else.
+#[test]
+fn a_question_card_in_a_group_is_answered_by_a_tap() {
+    let t = team();
+    let card = worker_asks(&t);
+    let said = t.server.control("group-question.out");
+    assert!(said.contains("Karte gezeigt"), "{said}");
+    assert_eq!(card["sender"], t.w.as_str(), "{card}");
+    assert_eq!(card["text"], "Welche Farbe?", "{card}");
+    assert_eq!(card["card"]["options"], json!(["Blau", "Grün"]), "{card}");
+    // The sentence and the card, no closing text; nothing in the direct chat.
+    assert_eq!(
+        texts(&t),
+        ["Für den Flyer fehlt mir noch die Farbe.", "Welche Farbe?"]
+    );
+    let direct = t.server.messages(&t.w);
     assert!(
-        !cards
+        !direct
             .iter()
             .any(|m| m["card"]["question"] == "Welche Farbe?"),
-        "{cards:#?}"
+        "{direct:#?}"
     );
+
+    let before = [&t.p, &t.h].map(|bot| turns_of(&t, bot));
+    let path = format!("/api/groups/{}/messages", t.g);
+    let tap = json!({"answers": [{"messageId": card["id"], "option": 1}], "clientId": "tap-1"});
+    let sent = t.server.post(&path, tap.clone());
+    assert_eq!(sent.status, 202, "{sent:?}");
+    assert_eq!(sent.body["card"]["picked"], 1, "{sent:?}");
+    // The same send once more changes nothing, a second answer is refused.
+    assert_eq!(t.server.post(&path, tap).status, 202);
+    let late = json!({"answers": [{"messageId": card["id"], "option": 0}]});
+    assert_eq!(t.server.post(&path, late).status, 409);
+    wait_row(&t.server, &t.g, &format!("group-picked-{}", t.w));
+    t.settle();
+    let picked = format!("group-picked-{}", t.w);
+    assert_eq!(texts(&t).iter().filter(|x| **x == picked).count(), 1);
+    assert_eq!(before, [&t.p, &t.h].map(|bot| turns_of(&t, bot)));
+
+    // The others read question and answer with the history.
+    t.say("@Helper danke");
+    t.settle();
+    let prompts = t.server.prompts(&t.h);
+    assert!(
+        prompts.contains("(Auswahl: Blau / Grün): Welche Farbe?\n→ Grün"),
+        "{prompts}"
+    );
+}
+
+/// Typed instead of tapped: the card closes, and only the Orbi that asked answers.
+#[test]
+fn a_question_card_in_a_group_is_answered_by_writing() {
+    let t = team();
+    let card = worker_asks(&t);
+    let before = [&t.p, &t.h].map(|bot| turns_of(&t, bot));
+    t.say("lieber grün");
+    wait_row(&t.server, &t.g, &format!("group-typed-{}", t.w));
+    t.settle();
+    assert_eq!(before, [&t.p, &t.h].map(|bot| turns_of(&t, bot)));
+    let all = t.all();
+    let closed = all.iter().find(|m| m["id"] == card["id"]).unwrap();
+    let typed = all.iter().find(|m| m["text"] == "lieber grün").unwrap();
+    assert_eq!(closed["card"]["closedBy"], typed["id"], "{closed}");
 }
 
 /// Other cards stay in the direct chat; what the Orbi says about them still reaches the group.

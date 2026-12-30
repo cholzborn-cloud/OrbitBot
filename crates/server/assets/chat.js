@@ -1559,8 +1559,11 @@ const storedAnswer = card => {
 // A status question ("Stand?") is answered by the server and never counts as the user writing: it closes no card and answers no run.
 // A card answer (a tap on another card) does not close a question card either.
 const isStatusAsk = message => !!message.statusAsk || message.kind === 'status_ask';
+/** In a group the server closes the card (`closedBy`), and one of an Orbi that left waits for nobody. */
+const questionOpen = (message, closedBefore) => !questionDone(message.card) && message.id > closedBefore && message.card.closedBy == null
+  && (message.groupId == null || !!groupById(message.groupId)?.members.includes(message.sender));
 function questionGroupHtml(group, closedBefore) {
-  const first = group[0], open = group.filter(message => !questionDone(message.card) && message.id > closedBefore);
+  const first = group[0], open = group.filter(message => questionOpen(message, closedBefore));
   const sent = !open.length, items = sent ? group : open;
   // Questions the person never answered (a message in the chat closed them, nothing picked or skipped) leave no card behind:
   // a new Orbi's onboarding questions would otherwise stay as a grey "Deine Antworten - Im Chat beantwortet" card.
@@ -1613,14 +1616,16 @@ function blocksFor(list, cur) {
   const lastSignIn = new Map();
   for (const message of list) if (message.role === 'bot' && message.error && !hasOwnCard(message) && loginNeeded(message)) lastSignIn.set(loginNeeded(message), message.id);
   const supersededSignIn = message => message.role === 'bot' && message.error && !hasOwnCard(message) && lastSignIn.get(loginNeeded(message)) !== undefined && lastSignIn.get(loginNeeded(message)) !== message.id;
-  // Question cards right after each other become one card to click through (one alone too).
+  // Question cards right after each other become one card to click through (one alone too), in a group those of one Orbi.
   const groups = new Map(), grouped = new Set();
-  if (type === 'bot') {
+  {
     let streak = [];
     const flush = () => { if (streak.length) { groups.set(String(streak[0].id), streak); streak.forEach(item => grouped.add(String(item.id))); } streak = []; };
     for (const message of list) {
       if (isHidden(message)) continue;
-      if (message.card?.kind === 'question' && !message.card.next && !message.text) streak.push(message); else flush();
+      if (type === 'group' && streak.length && streak[0].sender !== message.sender) flush();
+      // A group's card carries its question as text, too (group_question.rs).
+      if (message.card?.kind === 'question' && !message.card.next && (type === 'group' || !message.text)) streak.push(message); else flush();
     }
     flush();
   }
@@ -1693,11 +1698,12 @@ function blocksFor(list, cur) {
       else if (lines.has(String(message.id))) push(handoffLineHtml(lines.get(String(message.id)), { nameOf: id => botById(id)?.name || '', botOf: botById, orb: orbOf, age, fileHtml: attachmentHtml, sayBubble: announced.has(String(message.id)) ? null : (text, id, toIds, key) => sayBubbleHtml(text, id, false, toIds, key) })); // Orbi-to-Orbi: sent, asked or answered
       continue;
     }
-    if (groups.has(String(message.id))) { speak(said); const group = groups.get(String(message.id)), html = questionGroupHtml(group, closedBefore);
-      if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${html}</div>`);
+    if (groups.has(String(message.id))) { speak(said); const who = type === 'group' && senderOf(message, type), asker = who ? senderHtml(who) : ''; const group = groups.get(String(message.id)), html = questionGroupHtml(group, closedBefore);
+      if (type === 'group') answer = null; // a card of its own under the name of its Orbi, never part of the bubbles around it
+      if (html) push(`<div class="chat-run from-bot${animate}"${delay} data-card-run${spoken}>${asker}${html}</div>`);
       // Answered with a message of one's own, a question reads as the chat it was, like a decided "Du bist dran": without it the
       // order above it would stand there without an answer. Only the questions before the user's first words go (onboarding).
-      else if (asked) push(`<div class="chat-run from-bot${animate}"${delay}><article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${mentionHtml(markdown(group.map(item => serverText(item.card.question)).filter(Boolean).join('\n\n')))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
+      else if (asked || type === 'group') push(`<div class="chat-run from-bot${animate}"${delay}>${asker}<article class="chat-entry" data-message-id="${message.id}"><div class="chat-bubble bot" tabindex="0">${mentionHtml(markdown(group.map(item => serverText(item.card.question)).filter(Boolean).join('\n\n')))}</div>${reactionsHtml(message)}${hoverBarHtml()}</article></div>`);
       continue;
     }
     // A group bubble with result cards stays a bubble under its Orbi's name; the cards follow it.
@@ -3683,13 +3689,16 @@ async function sendQuestionGroup(first, items, questions, { answers }) {
     if (question.selectionMode === 'multiple') return { messageId, ...(picked.length ? { options: picked } : {}), ...text };
     return answer.custom ? { messageId, ...text } : { messageId, option: picked[0] };
   });
-  const scope = `answers:${first.botId}:${first.id}`;
+  const inGroup = first.groupId != null, asker = inGroup ? first.sender : first.botId;
+  const scope = `answers:${inGroup ? first.groupId : asker}:${first.id}`;
   if (state) state.sent = true;
   const card = questionCard(first), { spot } = card ? disableCard(card) : {};
-  const undoWorking = showWorking(first.botId);
+  const undoWorking = showWorking(asker);
   try {
-    const sent = await act(api(`bots/${first.botId}/messages`, 'POST', { answers: body, clientId: answerKey(scope, body) }, true));
+    const sent = await act(api(inGroup ? `groups/${first.groupId}/messages` : `bots/${asker}/messages`, 'POST', { answers: body, clientId: answerKey(scope, body) }, true));
     answerKeys.delete(scope);
+    // A group's card keeps the answer itself.
+    if (inGroup) { if (state) Object.assign(state, { step: 0, sent: false }); upsert(sent, 'group'); return; }
     // A dismissed next card: the card comes back, no message and no run.
     if (sent.role !== 'user') { undoWorking(); upsert(sent, 'bot'); return; }
     answerMessages.add(String(sent.id)); if (state) Object.assign(state, { step: 0, sent: false }); upsert(sent, 'bot', true);

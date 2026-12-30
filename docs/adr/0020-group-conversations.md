@@ -120,3 +120,10 @@ answer each other, and a group turn ran in the Orbi's direct session with its di
   so two that finish at the same moment do not both go out. The first answer goes out as fast as before. "Jeder von euch",
   "seid uneinig" and "einer dafür, einer dagegen" are not held back at all. An answer that merely mentions the member whose text it
   held back does not wake that member. The member decides, not the server, so a second answer stays possible.
+- Changed 2026-12-30: question cards ([ADR 18](0018-one-card-for-every-question.md)) stand in the group. Before, the server refused
+  them there and the Orbi asked in its text, which woke the whole group again. A card is a row of the group with the question as
+  its text, so history, previews and search read it. A tapped answer is no new message: it joins the card, and the asker goes on
+  in the same discussion, so work of others and the summary at the end stay in place. While a card waits only an `@` wakes
+  a member. A typed message to nobody in particular goes to the members whose cards wait; one to another member leaves the card
+  open. The same words are never asked twice; whether other words mean the same the second member decides, once, like for answers.
+  An answer waives no approval.

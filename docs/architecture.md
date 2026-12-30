@@ -540,6 +540,8 @@ delegation is skipped there ([ADR 23](adr/0023-chat-as-messages.md)).
 Question cards accept 2–9 options or no options for yes/no and text-only questions.
 The server validates the selection and accepts each answer once. Up to ten questions
 can share one interaction ([ADR 18](adr/0018-one-card-for-every-question.md)).
+In a group the card is a row of the group and its answer wakes only the asker (`group_question.rs`,
+[ADR 20](adr/0020-group-conversations.md)).
 Human handoffs distinguish done from declined. A late answer can start a new turn.
 
 Submitting the chat's `payCard` with a new or saved card approves exactly one order and

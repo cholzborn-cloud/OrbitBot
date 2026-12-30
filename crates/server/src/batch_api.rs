@@ -348,15 +348,11 @@ async fn prepare(app: &AppState, me: &str, n: usize, v: &Value) -> Res<Item> {
 }
 
 /// The questions as normal question cards, when no batch card is made.
-fn ask_questions(app: &AppState, me: &str, cards: Vec<Value>) -> Res<Option<String>> {
+async fn ask_questions(app: &AppState, me: &str, cards: Vec<Value>) -> Res<Option<String>> {
     if cards.is_empty() {
         return Ok(None);
     }
-    app.mark_card(me);
-    let n = cards.len();
-    for card in cards {
-        app.add_card(me, card)?;
-    }
+    let n = crate::show_questions(app, me, cards).await?.len();
     Ok(Some(format!(
         "{n} Fragekarte(n) gezeigt. Beende deinen Turn; jede Antwort kommt als eigene Nachricht."
     )))
@@ -511,7 +507,7 @@ pub(crate) async fn create(
             None => vec!["Nichts nötig: Arbeite einfach weiter.".to_owned()],
         };
         lines.extend(skipped);
-        lines.extend(ask_questions(&app, &me, questions)?);
+        lines.extend(ask_questions(&app, &me, questions).await?);
         return Ok(reply("none", lines));
     };
     let id = created.approval_id;

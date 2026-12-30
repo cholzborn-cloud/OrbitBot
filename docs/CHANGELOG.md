@@ -7,6 +7,8 @@
 - The Mac app has a page **Settings → Dictation**. On a Mac with an Apple chip you download a speech model there with one
   click, such as Parakeet Ultra (740 MB, recommended), and try it at once. Your recordings stay on the Mac, and Apple's
   recognition remains a choice without a download
+- Groups: an Orbi that needs a decision asks with a card to tap, as in its own chat. Tap or just write your answer: only the
+  Orbi that asked goes on, the others read it. If two ask the same, one card stands there
 - An Orbi built a game or a web page? A click on its card opens it right in OrbitBot, ready to play, also from the **Library** on
   the right and on the phone, with full screen, reload and download. The page runs sealed off: it cannot reach your login, your chats or
   other files, and loads nothing from the internet. High scores last until the page reloads or closes

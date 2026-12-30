@@ -36,6 +36,8 @@ pub mod chat_run;
 mod compaction;
 #[path = "delegation.rs"]
 mod delegation;
+#[path = "group_question.rs"]
+mod group_question;
 #[path = "group_run.rs"]
 mod group_run;
 #[path = "group_voice.rs"]
@@ -142,6 +144,8 @@ struct Run {
     asked: bool,
     /// It checked its job against the others' before its first answer to a message to all.
     job_checked: bool,
+    /// It heard once that another member asks or answered already before its question card.
+    question_checked: bool,
     /// The order of the user (message id) this turn continues after a usage limit.
     continues: Option<i64>,
     /// The message the work this turn goes on with began with, whoever gave it (`mac_order_of`).
@@ -2102,16 +2106,23 @@ impl App {
         let held_before = s.holds_work();
         // A message of the user never waits for a running turn (ADR 23, direct steer): it goes
         // before all other work and cuts the turn off.
+        // Only the turn that asked, still at its end, is not cut off by the answer to its card.
+        let answer = msg
+            .card
+            .as_ref()
+            .filter(|_| crate::group::brings_answer(&msg));
+        let asks = |group: &Option<String>| answer.is_some_and(|c| c["groupId"] == json!(group));
         let cut = steers
             && !s.held()
             && s.run.as_ref().is_some_and(|run| {
-                run.abort.send_if_modified(|reason| {
-                    let cut = reason.is_none();
-                    if cut {
-                        *reason = Some(STEERED);
-                    }
-                    cut
-                })
+                !asks(&run.group)
+                    && run.abort.send_if_modified(|reason| {
+                        let cut = reason.is_none();
+                        if cut {
+                            *reason = Some(STEERED);
+                        }
+                        cut
+                    })
             });
         if cut {
             s.stopping += 1; // no new turn until the computer run has ended (`end_cut_run`)
@@ -2175,6 +2186,8 @@ impl App {
     fn steers(&self, msg: &Message) -> bool {
         match msg.role.as_str() {
             "user" => true,
+            // A tapped answer to a question card of a group, too.
+            "group" if crate::group::brings_answer(msg) => true,
             "group" => msg.card.as_ref().is_some_and(|card| {
                 card["round"] == 1
                     && card["groupMessageId"]
@@ -3885,6 +3898,7 @@ impl App {
                     said: Vec::new(),
                     asked: false,
                     job_checked,
+                    question_checked: false,
                     continues: continued
                         .as_ref()
                         .filter(|m| m.role == "user" && !m.status_ask)
@@ -4715,7 +4729,7 @@ impl App {
             }
 
             // The user wrote and hears only the word for silence: asked once more, in the same session.
-            let mute = msg.role == "user"
+            let mute = (msg.role == "user" || crate::group::brings_answer(msg))
                 && !shown
                 && !job_checked
                 && !asked
@@ -4724,7 +4738,11 @@ impl App {
                 && last_text
                     .as_ref()
                     .is_some_and(|t| crate::group::silence_for_the_user(msg, t));
-            if mute && let Some(session) = self.db.bot(&id).and_then(|b| b.session_id) {
+            let session = || match &member_of {
+                Some(group) => self.db.group_member(group, &id).and_then(|(_, s)| s),
+                None => self.db.bot(&id).and_then(|b| b.session_id),
+            };
+            if mute && let Some(session) = session() {
                 bot.session_id = Some(session);
                 job_checked = true;
                 prompt = crate::group::ANSWER_THE_USER.to_string();
@@ -6361,6 +6379,11 @@ impl App {
     pub fn silences_the_user(&self, bot_id: &str, text: &str) -> bool {
         // Also a turn that goes on with the user's message or brings an answer back.
         let turn = self.user_behind_run(bot_id);
+        // Or the turn that brings the answer to its question card in a group.
+        let turn = turn.or_else(|| {
+            let turn = self.db.message(self.with_run(bot_id, |r| r.turn));
+            turn.filter(crate::group::brings_answer)
+        });
         turn.is_some_and(|turn| crate::group::silence_for_the_user(&turn, text))
     }
 
@@ -8703,7 +8726,7 @@ fn may_be_silent(msg: &Message) -> bool {
     msg.role == "group"
         && msg.card.as_ref().is_some_and(|c| match c["why"].as_str() {
             Some(why) => ![
-                "asked", "close", "finish", "welcome", "must", "due", "collect",
+                "asked", "close", "finish", "welcome", "must", "due", "collect", "answer",
             ]
             .contains(&why),
             None => c["all"] == true,
@@ -8715,7 +8738,7 @@ fn may_be_silent(msg: &Message) -> bool {
 fn must_answer(msg: &Message) -> bool {
     msg.role == "group"
         && msg.card.as_ref().is_some_and(|c| match c["why"].as_str() {
-            Some(why) => ["must", "due"].contains(&why),
+            Some(why) => ["must", "due", "answer"].contains(&why),
             // Called together with others, only the first one has to answer at once.
             None => c["all"] != true && (c["together"] != true || c["lead"] == true),
         })
@@ -9065,6 +9088,7 @@ impl App {
             said: Vec::new(),
             asked: false,
             job_checked: false,
+            question_checked: false,
             continues: None,
             mac_order: None,
             request_id: None,
@@ -9458,6 +9482,7 @@ mod tests {
             said: Vec::new(),
             asked: false,
             job_checked: false,
+            question_checked: false,
             continues: None,
             mac_order: None,
             request_id: None,
@@ -9609,6 +9634,7 @@ mod tests {
             said: Vec::new(),
             asked: false,
             job_checked: false,
+            question_checked: false,
             continues: None,
             mac_order: None,
             request_id: None,

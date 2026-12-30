@@ -3342,6 +3342,8 @@ fn apply_answer(card: &mut Value, a: &Value) -> Res<String> {
         || !card["answer"].is_null()
         || !card["skipped"].is_null()
         || !card["confirmed"].is_null()
+        // In a group a message of the user closed it.
+        || !card["closedBy"].is_null()
     {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
@@ -3468,31 +3470,58 @@ fn dismiss_next_cards(app: &App, bot: &str, list: &[Value]) -> Res<Option<db::Me
 }
 
 fn answer_question_cards(app: &App, bot: &str, list: &[Value]) -> Res<(String, Vec<(i64, Value)>)> {
+    let answers = answer_cards(list, |id| {
+        let m = app.db.message(id).filter(|m| m.bot_id == bot)?;
+        m.card.filter(|c| c["kind"] == "question")
+    })?;
+    let mut lines = vec!["Meine Antworten:".to_string()];
+    for (n, answer) in answers.iter().enumerate() {
+        lines.push(format!("{}. {}", n + 1, answer.line()));
+    }
+    let cards = answers.into_iter().map(|a| (a.id, a.card)).collect();
+    Ok((lines.join("\n"), cards))
+}
+
+/// A question card with the answer in it.
+pub(crate) struct AnsweredCard {
+    pub id: i64,
+    pub card: Value,
+    answer: String,
+}
+
+impl AnsweredCard {
+    /// The question and its answer in words.
+    pub fn line(&self) -> String {
+        let question = self.card["question"].as_str().unwrap_or_default();
+        format!("{question}\n→ {}", self.answer)
+    }
+}
+
+/// Writes the answers of the user into the question cards `card_of` finds.
+pub(crate) fn answer_cards(
+    list: &[Value],
+    card_of: impl Fn(i64) -> Option<Value>,
+) -> Res<Vec<AnsweredCard>> {
     if list.is_empty() || list.len() > 20 {
         return Err(bad("answers needs 1 to 20 entries"));
     }
-    let mut lines = vec!["Meine Antworten:".to_string()];
-    let mut cards: Vec<(i64, Value)> = Vec::new();
-    for (n, a) in list.iter().enumerate() {
+    let mut cards: Vec<AnsweredCard> = Vec::new();
+    for a in list {
         let mid = a["messageId"]
             .as_i64()
             .ok_or_else(|| bad("answers.messageId is required"))?;
-        if cards.iter().any(|(id, _)| *id == mid) {
+        if cards.iter().any(|c| c.id == mid) {
             return Err(bad("Each card can be answered only once"));
         }
-        let mut card = app
-            .db
-            .message(mid)
-            .filter(|m| m.bot_id == bot)
-            .and_then(|m| m.card)
-            .filter(|c| c["kind"] == "question")
-            .ok_or_else(|| bad("Question card not found"))?;
+        let mut card = card_of(mid).ok_or_else(|| bad("Question card not found"))?;
         let answer = apply_answer(&mut card, a)?;
-        let question = card["question"].as_str().unwrap_or_default();
-        lines.push(format!("{}. {question}\n→ {answer}", n + 1));
-        cards.push((mid, card));
+        cards.push(AnsweredCard {
+            id: mid,
+            card,
+            answer,
+        });
     }
-    Ok((lines.join("\n"), cards))
+    Ok(cards)
 }
 
 /// `attachments:[id]` of a message body; each must belong to one of `owners`.
@@ -4963,7 +4992,8 @@ async fn list_group_messages(
     Ok(Json(json!(rows)))
 }
 
-/// `{text, replyTo?}`. Mentions and replies decide who answers; see `group.rs`.
+/// `{text, replyTo?}`. Mentions and replies decide who answers; see `group.rs`. `{answers}` answers
+/// the question cards of one member and wakes only that one (`group_question.rs`).
 async fn send_group_message(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -4984,6 +5014,18 @@ async fn send_group_message(
         for turn in app.db.group_turns(mid) {
             app.queue_if_lost(&turn);
         }
+        return Ok((StatusCode::ACCEPTED, Json(json!(m))));
+    }
+    if let Some(list) = v["answers"].as_array() {
+        let has = |key: &str| !matches!(&v[key], Value::Null) && v[key] != json!([]);
+        if has("attachments") || has("replyTo") {
+            return Err(ApiError::bad(
+                "answers_only",
+                "answers cannot carry attachments or replyTo",
+            ));
+        }
+        need_group(&app, &id)?;
+        let m = app.answer_in_group(&id, list, key)?;
         return Ok((StatusCode::ACCEPTED, Json(json!(m))));
     }
     let reply_to = v["replyTo"]
@@ -5009,14 +5051,8 @@ async fn send_group_message(
     let _round = app.lock_group_rounds();
     let m = app.post_to_group(&id, key, &text, reply_to, &files)?;
     // Like a direct message: what an addressed Orbi's batch card holds is over (ADR 34).
-    let addressed: Vec<_> = owners.iter().filter_map(|id| app.db.bot(id)).collect();
-    let replied = reply_to
-        .and_then(|id| app.db.group_message(id))
-        .and_then(|m| m.sender);
-    let named =
-        group::route(&text, &addressed, replied.as_deref()).unwrap_or_else(|| members.clone());
-    for bot in named {
-        app.end_batches(&bot);
+    for turn in app.db.group_turns(m.id) {
+        app.end_batches(&turn.bot_id);
     }
     Ok((StatusCode::ACCEPTED, Json(json!(m))))
 }
@@ -7157,10 +7193,6 @@ async fn question(
     if v.get("next").is_some() {
         return Err(bad(NEXT_WITH_THE_RESULT));
     }
-    // The card would stand in the direct chat, and so would the answer: nobody in the group sees it.
-    if app.group_of_run(&me).is_some() {
-        return Err(ApiError::bad("question_in_group", QUESTION_IN_GROUP));
-    }
     let cards = match v["questions"].as_array() {
         Some(list) if (1..=MAX_CARD_QUESTIONS).contains(&list.len()) => list
             .iter()
@@ -7173,11 +7205,7 @@ async fn question(
         }
         None => vec![question_card(&v)?],
     };
-    app.mark_card(&me);
-    let mut ids: Vec<i64> = Vec::new();
-    for card in cards {
-        ids.push(app.add_card(&me, card)?.id);
-    }
+    let ids = show_questions(&app, &me, cards).await?;
     let message = if ids.len() == 1 {
         "Karte gezeigt. Beende deinen Turn; die Antwort kommt als nächste Nachricht.".to_string()
     } else {
@@ -7191,7 +7219,19 @@ async fn question(
     ))
 }
 
-const QUESTION_IN_GROUP: &str = "Nicht gezeigt: Fragekarten gibt es nur im Einzelchat, in der Gruppe sieht sie niemand. Stell die Frage hier als kurzen Satz im Text und beende deinen Turn; die Antwort kommt als nächste Nachricht.";
+/// Shows question cards where the turn talks: in its group, else in the direct chat.
+pub(crate) async fn show_questions(app: &AppState, me: &str, cards: Vec<Value>) -> Res<Vec<i64>> {
+    if let Some(group) = app.group_of_run(me) {
+        return app.ask_in_group(me, &group, cards).await;
+    }
+    app.mark_card(me);
+    let mut ids = Vec::new();
+    for card in cards {
+        ids.push(app.add_card(me, card)?.id);
+    }
+    Ok(ids)
+}
+
 const NEXT_WITH_THE_RESULT: &str = "Die Weiter-Karte geht nicht einzeln: häng sie mit `--next` an `botctl say --final` oder `botctl show`.";
 
 /// The "how do we go on" card (ADR 18) that came along with a result (`--next`): one question
