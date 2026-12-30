@@ -1083,7 +1083,9 @@ fn weather_degrees(words: &[String]) -> bool {
 
 /// `wish_cards`, with what made a `products` wish.
 fn card_wishes(text: &str) -> Wishes {
-    let (text, words) = fold_words(text);
+    let (text, mut words) = fold_words(text);
+    // The size is a fact about the user, no wish for shoes ("und schuhgröße?", 2026-12-29).
+    words.retain(|w| !w.starts_with("schuhgross"));
     let starts = |prefixes: &[&str]| {
         words
             .iter()
@@ -1135,6 +1137,39 @@ fn card_wishes(text: &str) -> Wishes {
             && !no_weather(w)
             // "schneeflocke24" is a password, not the weather.
             && !w.chars().any(|c| c.is_ascii_digit())
+    });
+    // "regnets da nich immer im märz" asks what is usual there; a forecast card cannot show it.
+    let climate = words.windows(2).any(|w| {
+        matches!(w[0].as_str(), "im" | "in")
+            && [
+                "januar",
+                "februar",
+                "marz",
+                "april",
+                "mai",
+                "juni",
+                "juli",
+                "august",
+                "september",
+                "oktober",
+                "november",
+                "dezember",
+                "winter",
+                "sommer",
+                "herbst",
+                "fruhling",
+                "january",
+                "february",
+                "march",
+                "may",
+                "june",
+                "july",
+                "october",
+                "december",
+                "summer",
+                "spring",
+            ]
+            .contains(&w[1].as_str())
     });
     // When the sun rises or sets is an hour, not the weather.
     let sunrise = says(&["sonne unter", "sonne auf", "geht die sonne", "sonne geht"]);
@@ -1572,7 +1607,7 @@ fn card_wishes(text: &str) -> Wishes {
             price_only: false,
         };
     }
-    if weather && !machine {
+    if weather && !machine && !climate {
         cards.push("weather");
     } else {
         if calendar && !coding {
@@ -3383,6 +3418,10 @@ mod tests {
             "Vergleich die beiden Dateien",
             "Compare these two files",
             "Leg eine neue Route im Router an",
+            "merk dir ich hab schuhgröße 43 und lieblingsfarbe is türkis",
+            "und schuhgröße?",
+            "regnets da nich immer im märz",
+            "how cold is it there in winter",
         ] {
             assert!(
                 wish_cards(plain).is_empty(),
