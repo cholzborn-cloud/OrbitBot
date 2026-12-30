@@ -49,6 +49,28 @@ test('change a daily routine to werktags; a missing time is said inline', async 
   expect((await routinesOf(request)).map(routine => routine.cron)).toEqual(['0 8 * * 1-5']);
 });
 
+test('a look at Einmal does not replace a schedule the form cannot show', async ({ page, request }) => {
+  const made = await make(request, { cron: '15 8,17 * * 1,3' });
+  await change(page, made.id);
+  const kind = name => page.locator('#rtKindHolder').getByText(name, { exact: true });
+  const kept = 'Montags und mittwochs um 8:15 Uhr und 17:15 Uhr';
+  await expect(page.locator('#rtSentence')).toHaveText(kept);
+  await kind('Einmal').click();
+  await expect(page.locator('#rtDate')).toBeVisible();
+  await kind('Regelmäßig').click();
+  await expect(page.locator('#rtSentence')).toHaveText(kept);
+  await page.locator('#rtName').fill('Wetter');
+  await page.locator('#rtSave').click();
+  await expect(rowOf(page, made.id)).toContainText('Wetter');
+  expect((await routinesOf(request)).map(routine => routine.cron)).toEqual(['15 8,17 * * 1,3']);
+  // "Zeitplan ändern" is the way to a new one, and that choice stays through the same look.
+  await rowOf(page, made.id).getByRole('button', { name: 'Ändern' }).click();
+  await page.getByRole('button', { name: 'Zeitplan ändern' }).click();
+  await kind('Einmal').click();
+  await kind('Regelmäßig').click();
+  await expect(page.locator('#rtSentence')).toHaveText('Läuft jeden Tag um 8 Uhr.');
+});
+
 test('weekday chips show only for Wöchentlich; an empty name becomes the whole first sentence', async ({ page, request }) => {
   const made = await make(request);
   await change(page, made.id);

@@ -725,11 +725,11 @@ function openRoutineEditor(routine, rearm = false) {
     foot: `<button type="button" class="btn quiet" data-close>${t('Abbrechen', 'Cancel')}</button><button type="submit" class="btn primary" id="rtSave">${t('Speichern', 'Save')}</button>`,
     onOpen: (layer, dialog) => {
       const q = selector => layer.querySelector(selector);
-      let kind = start.kind, custom = start.custom, touched = false;
+      let kind = start.kind, custom = start.custom, keep = start.custom, touched = false; // `keep`: a schedule the form cannot show stays until "Zeitplan ändern"
       /** "Ändern" on a finished one-time routine only to fix its name or text: it keeps its old moment and stays off. */
       const keepDone = () => onceOver(routine) && !rearm && !touched;
       const lastTime = { once: start.onceTime, repeat: start.time }; // each way keeps its own time
-      const kindTabs = pillTabs({ items: [{ value: 'once', label: t('Einmal', 'Once') }, { value: 'repeat', label: t('Regelmäßig', 'Repeating') }], value: kind, label: t('Wann?', 'When?'), onChange: value => glideHeight(dialog.card, () => { kind = value; custom = false; touched = true; q('#rtTime').value = lastTime[kind]; refresh(); }) });
+      const kindTabs = pillTabs({ items: [{ value: 'once', label: t('Einmal', 'Once') }, { value: 'repeat', label: t('Regelmäßig', 'Repeating') }], value: kind, label: t('Wann?', 'When?'), onChange: value => glideHeight(dialog.card, () => { kind = value; custom = keep && kind === 'repeat'; touched = true; q('#rtTime').value = lastTime[kind]; refresh(); }) });
       q('#rtKindHolder').append(kindTabs);
       q('#rtTime').value = lastTime[kind];
       const dayGroup = createCheckboxButtonGroup({
@@ -818,7 +818,7 @@ function openRoutineEditor(routine, rearm = false) {
       });
       layer.addEventListener('input', event => { if (event.target === q('#rtTime')) lastTime[kind] = q('#rtTime').value; if (event.target.closest('.rt-when')) { touched = true; refresh(); } });
       layer.addEventListener('change', event => { if (event.target.closest('.rt-when')) { touched = true; refresh(); } });
-      q('#rtReset').addEventListener('click', () => { custom = false; refresh(); q('#rtFreq .select__trigger')?.focus(); });
+      q('#rtReset').addEventListener('click', () => { custom = keep = false; refresh(); q('#rtFreq .select__trigger')?.focus(); });
       refresh();
 
       layer.onsubmit = async event => {
