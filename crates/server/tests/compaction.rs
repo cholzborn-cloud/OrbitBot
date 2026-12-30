@@ -169,11 +169,43 @@ fn a_very_long_session_lets_the_summary_finish_first() {
     wait_step(&server, &me, "begin");
     server.send_text(&me, "job:reply:Dritte");
     std::thread::sleep(Duration::from_millis(700));
-    assert_eq!(steps(&server, &me), ["begin"]);
     assert_eq!(server.bot(&me)["working"], true);
+    // An open app hears it, too: it shows the live line and the stop button while the turn waits.
+    server.post("/api/bots", json!({"name": "Zeuge"}));
+    let events = replayed_events(&server, "Zeuge");
+    let asked = events
+        .iter()
+        .rposition(|e| e["type"] == "message" && e.to_string().contains("Dritte"));
+    assert!(
+        events[asked.unwrap()..]
+            .iter()
+            .any(|e| e["type"] == "status" && e["botId"] == me.as_str() && e["working"] == true),
+        "{events:?}"
+    );
+    assert_eq!(steps(&server, &me), ["begin"]);
     std::fs::remove_file(hang).unwrap();
     server.wait_message(&me, "Dritte", LONG);
     assert_eq!(steps(&server, &me)[..3], ["begin", "end", "turn"]);
+}
+
+#[test]
+fn a_second_message_meanwhile_does_not_end_the_summary_of_a_very_long_session() {
+    let (server, me) = start();
+    long_session(&server, &me, 210_000);
+    let hang = hang(&server);
+    server.send_text(&me, "job:reply:Zweite");
+    wait_step(&server, &me, "begin");
+    server.send_text(&me, "job:reply:Dritte");
+    std::thread::sleep(Duration::from_millis(300));
+    server.send_text(&me, "job:reply:Vierte");
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(steps(&server, &me), ["begin"]);
+    std::fs::remove_file(hang).unwrap();
+    // The turn of the last one knows the one before, too.
+    server.wait_message(&me, "Vierte", LONG);
+    let steps = steps(&server, &me);
+    assert_eq!(steps[..3], ["begin", "end", "turn"]);
+    assert!(!steps.contains(&"cut".into()), "{steps:?}");
 }
 
 #[test]

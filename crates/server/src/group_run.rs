@@ -1367,7 +1367,7 @@ impl App {
         let mut history = self.db.group_dialogue(&g.id, upto, 30);
         history.retain(|m| !open.iter().any(|(o, _)| o.id == m.id));
         let first = card["round"].as_i64().unwrap_or(1) == 1;
-        let (new, earlier): (Vec<_>, Vec<_>) = history.iter().partition(|m| {
+        let (new, mut earlier): (Vec<_>, Vec<_>) = history.iter().partition(|m| {
             if card["why"] == "collect" {
                 false
             } else if first || card["why"] == "must" {
@@ -1376,6 +1376,9 @@ impl App {
                 m.id > after && m.sender.as_deref() != Some(&trigger.bot_id)
             }
         });
+        // "Vergiss das" (`botctl history forget`). What this turn is to answer stays.
+        let gone = self.db.forgotten_in(&g.id).unwrap_or_default();
+        earlier.retain(|m| m.id == root || !gone.contains(&m.id));
         let why = match card["why"].as_str() {
             Some("asked") => Why::Asked,
             Some("close") => Why::Close,
@@ -2722,6 +2725,42 @@ mod tests {
             "{prompt}"
         );
         assert!(!stopped.contains("Wie spät"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn what_was_forgotten_is_not_in_the_next_prompt_of_any_member() {
+        let app = test_app();
+        let (group, bots) = team(&app, &["Pino", "Zora"]);
+        let post = |text: &str| app.post_to_group(&group, None, text, None, &[]).unwrap().id;
+        let code = post("Mein Türcode ist Regenbogen");
+        for turn in app.db.group_turns(code) {
+            app.db.set_status(turn.id, "done").unwrap();
+        }
+        let hello = post("Hallo");
+        let turns = app.db.group_turns(hello);
+        assert_eq!(turns.len(), 2);
+        let prompts = || -> Vec<String> {
+            let of = |turn| app.group_prompt(turn).unwrap();
+            turns.iter().map(of).collect()
+        };
+        assert!(prompts().iter().all(|p| p.contains("Regenbogen")));
+        let forget = |id: i64| {
+            app.run_for_test(&bots[0].id);
+            app.with_run(&bots[0].id, |run| run.group = Some(group.clone()));
+            let gone = app.forget_in_chat(&bots[0].id, &[id], &[]).unwrap();
+            app.end_run_for_test(&bots[0].id);
+            assert_eq!(gone, 1);
+        };
+        forget(code);
+        for prompt in prompts() {
+            assert!(!prompt.contains("Regenbogen"), "{prompt}");
+        }
+        // The message a turn is to answer stays.
+        forget(hello);
+        for prompt in prompts() {
+            let (_, new) = prompt.split_once("</earlier_history>").unwrap();
+            assert!(new.contains("Hallo"), "{prompt}");
+        }
     }
 
     #[tokio::test]

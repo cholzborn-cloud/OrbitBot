@@ -412,6 +412,8 @@ impl Db {
                 params![note, bot_id, chat],
             )?;
         }
+        // A group has one chat: what its other members noted about a message goes, too.
+        let owner = (!chat.starts_with("group:")).then_some(bot_id);
         for id in ids {
             let of = match chat.strip_prefix("group:") {
                 Some(group) => c.execute(
@@ -426,8 +428,8 @@ impl Db {
             if of > 0 {
                 gone += of;
                 c.execute(
-                    "DELETE FROM worklog WHERE bot_id = ? AND chat = ? AND message = ?",
-                    params![bot_id, chat, id],
+                    "DELETE FROM worklog WHERE bot_id = coalesce(?, bot_id) AND chat = ? AND message = ?",
+                    params![owner, chat, id],
                 )?;
                 // The work log quotes how the message began ("Nachricht von … „…“").
                 let table = if chat.starts_with("group:") {
@@ -443,8 +445,8 @@ impl Db {
                 let quote = crate::adapters::short(&said);
                 if !quote.is_empty() {
                     c.execute(
-                        "DELETE FROM worklog WHERE bot_id = ? AND chat = ? AND note = 0 AND instr(text, ?) > 0",
-                        params![bot_id, chat, format!("„{quote}“")],
+                        "DELETE FROM worklog WHERE bot_id = coalesce(?, bot_id) AND chat = ? AND note = 0 AND instr(text, ?) > 0",
+                        params![owner, chat, format!("„{quote}“")],
                     )?;
                 }
             }

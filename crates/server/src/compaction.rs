@@ -568,6 +568,8 @@ impl App {
     }
 
     /// Before anything else runs on the Orbi's computer: the summary is over when this returns.
+    /// A `turn` that a newer message cut off waits on, too: that message needs the summary as much, and
+    /// its own turn comes after this one. Every other end of a turn ends the summary.
     pub(super) async fn after_compaction(
         &self,
         bot_id: &str,
@@ -581,7 +583,8 @@ impl App {
             let stopped = async {
                 match turn {
                     Some(mut turn) => {
-                        let _ = turn.wait_for(|reason| reason.is_some()).await;
+                        let ended = |reason: &AbortReason| reason.is_some_and(|why| why != STEERED);
+                        let _ = turn.wait_for(ended).await;
                     }
                     None => std::future::pending().await,
                 }

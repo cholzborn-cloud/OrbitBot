@@ -224,6 +224,40 @@ fn what_is_forgotten_is_found_by_nobody_and_stays_in_the_users_chat() {
 }
 
 #[test]
+fn what_is_forgotten_in_a_group_is_gone_from_the_notes_of_every_member() {
+    let (app, bot) = chat();
+    let other = app.db.create_bot("B", None, "claude", None, None, false).id;
+    let members = [bot.clone(), other.clone()];
+    let group = app
+        .db
+        .save_group(None, Some("Team"), Some(&members))
+        .unwrap();
+    let place = crate::sessions::group(&group);
+    let said = app
+        .db
+        .add_group_message(&group, None, "Mein Türcode ist Regenbogen", None)
+        .unwrap();
+    for (who, session) in [(&bot, "s1"), (&other, "s2")] {
+        app.db.note_session(who, &place, "claude", session).unwrap();
+        let summary = "Merkzettel\n- Türcode Regenbogen";
+        let kept = app.keep_notes(who, &place, session, summary);
+        assert_eq!(kept.unwrap(), 1);
+        let line = "Nachricht von dem Nutzer „Mein Türcode ist Regenbogen“: fertig";
+        app.db.add_log(who, Some(&place), line).unwrap();
+    }
+    let found = |who: &str| {
+        let hits = app.search_chat(who, &place, "Regenbogen", None, 8, true);
+        hits.unwrap().len()
+    };
+    assert_eq!((found(&bot), found(&other)), (2, 2));
+    assert_eq!(app.db.forget(&bot, &place, &[said.id], &[]).unwrap(), 1);
+    for who in [&bot, &other] {
+        assert_eq!(found(who), 0);
+        assert!(app.db.worklog(who, 10).is_empty());
+    }
+}
+
+#[test]
 fn the_memory_files_are_part_of_the_search() {
     let (app, bot) = chat();
     let file = app.memory_file(&bot);
