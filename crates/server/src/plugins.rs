@@ -894,6 +894,10 @@ impl App {
                 json!({"kind":"connect", "plugin":plugin, "url":url, "status":"pending",
                        "accountId":account_id}),
             )?;
+            // A second account on purpose keeps the card of the first one.
+            if !additional {
+                self.replace_older_cards(&message);
+            }
             if let Some(account_id) = &account_id {
                 self.db.set_meta(
                     &format!("composio_card_{account_id}"),
@@ -1159,6 +1163,14 @@ impl App {
         self.db.set_meta(&key, "").report("update a connect card");
         if let Some(mut message) = self.db.message(id) {
             if let Some(card) = message.card.as_mut() {
+                if card["status"] == "replaced" {
+                    // Its link ran out: the newer card is the one that counts.
+                    if status != "connected" {
+                        return;
+                    }
+                    // The user signed in with the older link: the newer card has nothing to ask.
+                    self.close_newer_connect_card(card["replacedBy"].as_i64());
+                }
                 card["status"] = json!(status);
                 self.db
                     .set_card(message.id, card)
@@ -1191,6 +1203,25 @@ impl App {
                     self.enqueue(wake);
                 }
             }
+        }
+    }
+
+    /// Hides the open card that took the place of one whose sign-in went through after all.
+    fn close_newer_connect_card(&self, mut newer: Option<i64>) {
+        while let Some(mut message) = newer.and_then(|id| self.db.message(id)) {
+            let Some(card) = message.card.as_mut() else {
+                return;
+            };
+            if card["status"] == "pending" {
+                card["status"] = json!("replaced");
+                self.db
+                    .set_card(message.id, card)
+                    .report("close a connect card");
+                self.push_message(&message);
+                return;
+            }
+            // Cards only point to newer ones, so this ends.
+            newer = card["replacedBy"].as_i64().filter(|id| *id > message.id);
         }
     }
 
@@ -3191,6 +3222,45 @@ mod tests {
             app.watch_connect_cards();
             assert_eq!(card(id)["status"], "connected");
             assert_eq!(wakes(), 1, "the Orbi carries on once");
+        };
+        tokio::task::spawn_blocking(steps).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn asking_again_to_connect_a_plugin_leaves_one_open_card() {
+        let steps = move || {
+            let status = Arc::new(std::sync::Mutex::new("INITIATED"));
+            let app = connect_app(status.clone());
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+            let connect = |additional: bool| {
+                let shown = app.connect_plugin(Some(&bot.id), "gmail", additional);
+                shown.unwrap()["messageId"].as_i64().unwrap()
+            };
+            let state = |id: i64| app.db.message(id).unwrap().card.unwrap()["status"].clone();
+            let (first, second) = (connect(false), connect(false));
+            assert_eq!([state(first), state(second)], ["replaced", "pending"]);
+            // A second account on purpose is a card of its own.
+            let other = connect(true);
+            assert_eq!([state(second), state(other)], ["pending", "pending"]);
+            // The older link runs out: its card stays away.
+            app.finish_connect_card("ca_1", "failed");
+            assert_eq!([state(first), state(second)], ["replaced", "pending"]);
+
+            // The user had the older sign-in open and finished that one: one card, and it is done.
+            let bot = app.db.create_bot("Zwei", None, "none", None, None, false);
+            let connect = || {
+                let shown = app.connect_plugin(Some(&bot.id), "gmail", false).unwrap();
+                let account = app.db.message(shown["messageId"].as_i64().unwrap());
+                let account = account.unwrap();
+                let id = account.card.unwrap()["accountId"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                (account.id, id)
+            };
+            let ((older, account), (newer, _)) = (connect(), connect());
+            app.finish_connect_card(&account, "connected");
+            assert_eq!([state(older), state(newer)], ["connected", "replaced"]);
         };
         tokio::task::spawn_blocking(steps).await.unwrap();
     }

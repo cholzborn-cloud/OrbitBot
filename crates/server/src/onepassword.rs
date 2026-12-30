@@ -503,6 +503,7 @@ impl App {
             for id in ids.split(',').filter_map(|id| id.parse::<i64>().ok()) {
                 if let Some(mut message) = self.db.message(id)
                     && let Some(card) = message.card.as_mut()
+                    && card["status"] != "replaced"
                 {
                     card["status"] = json!("connected");
                     if self.db.set_card(message.id, card).is_ok() {
@@ -533,6 +534,7 @@ impl App {
                 json!({"kind":"connect", "plugin":"1password", "url":SERVICE_ACCOUNT_DOCS, "status":"pending", "manual":true}),
             )
             .map_err(|error| error.to_string())?;
+        self.replace_older_cards(&connect);
         // Keep the newest 20 waiting cards.
         let mut waiting: Vec<String> = self
             .db
@@ -553,7 +555,7 @@ impl App {
                 json!({"kind":"secureForm", "secretName":TOKEN_SECRET, "label":"Schlüssel des 1Password-Service-Kontos", "secretKind":"api_key", "fields":["value"], "status":"pending"}),
             )
             .map_err(|error| error.to_string())?;
-        self.replace_older_forms(&form);
+        self.replace_older_cards(&form);
         Ok(form.id)
     }
 }
@@ -561,6 +563,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn asking_again_for_1password_leaves_one_pair_of_cards() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        app.onepassword_connect_cards(&bot).unwrap();
+        app.onepassword_connect_cards(&bot).unwrap();
+        let cards = app.db.messages_page(&bot, None, 50, None);
+        let open: Vec<String> = cards
+            .into_iter()
+            .filter_map(|m| m.card)
+            .filter(|card| card["status"] == "pending")
+            .map(|card| card["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(open, ["connect", "secureForm"]);
+    }
 
     fn fixture(dir: &std::path::Path) -> PathBuf {
         let path = dir.join("op.json");

@@ -6217,6 +6217,10 @@ impl App {
                     )
                     .report("mark a chat unread");
                 self.push_message(&m);
+                // The line of the handoff names its files, also those after its end.
+                if let Some(job) = job {
+                    self.refresh_handoff(job);
+                }
             }
         }
     }

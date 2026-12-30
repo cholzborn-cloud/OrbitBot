@@ -574,6 +574,10 @@ pub fn place(app: &Arc<App>, m: Message, mut files: Vec<Attachment>) {
                 .add_files_message(&m.bot_id, "", &added, m.delegation_id, m.request_id)
         {
             app.push_message(&late);
+            // The line of the handoff names its files.
+            if let Some(job) = m.delegation_id {
+                app.refresh_handoff(job);
+            }
         }
     }
     if app.db.set_message_files(m.id, &files).is_ok()

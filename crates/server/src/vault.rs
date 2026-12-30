@@ -931,7 +931,7 @@ impl crate::runner::App {
         // The Orbi's own request: its run shows the card, so no closing text follows it.
         self.mark_card(bot_id);
         let message = self.add_card(bot_id, card)?;
-        self.replace_older_forms(&message);
+        self.replace_older_cards(&message);
         Ok(json!({
             "status":"form",
             "messageId":message.id,
@@ -943,12 +943,12 @@ impl crate::runner::App {
         }))
     }
 
-    /// A new form for the same thing (same Orbi, name, kind, shop, website and purchase) takes the
-    /// place of one that is still open: two forms asked for one address, and the second to be
-    /// filled could only fail, because the name was taken by then.
-    pub(crate) fn replace_older_forms(&self, new: &crate::db::Message) {
+    /// A new secure form or connect card for the same thing (same Orbi, plugin, name, kind, shop,
+    /// website and purchase) takes the place of one that is still open: two forms asked for one
+    /// address, and the second to be filled could only fail, because the name was taken by then.
+    pub(crate) fn replace_older_cards(&self, new: &crate::db::Message) {
         let same = |card: &Value, other: &Value| {
-            ["kind", "secretName", "secretKind", "shop", "site"]
+            ["kind", "plugin", "secretName", "secretKind", "shop", "site"]
                 .iter()
                 .all(|key| card[*key] == other[*key])
                 && card["wake"]["idemKey"] == other["wake"]["idemKey"]
@@ -966,7 +966,7 @@ impl crate::runner::App {
                 if self
                     .db
                     .set_card(old.id, card)
-                    .report("replace a secure form")
+                    .report("replace an older card")
                     .is_some()
                 {
                     self.push_message(&old);

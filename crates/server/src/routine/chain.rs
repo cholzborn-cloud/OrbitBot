@@ -682,7 +682,7 @@ fn files_shown(app: &App, d: &Delegation) -> Vec<Attachment> {
         return Vec::new();
     };
     let first = app.db.first_turns(&[d.id]).get(&d.id).copied();
-    let jobs = [(d.id, first.unwrap_or(turn), d.finished_at)];
+    let jobs = [(d.id, first.unwrap_or(turn))];
     app.db.delegation_files(&jobs).pop().unwrap_or_default()
 }
 

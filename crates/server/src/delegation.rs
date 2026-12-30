@@ -714,7 +714,7 @@ impl App {
         // The job is open: every row with files of it since its turn, also behind many newer messages.
         let shown = self
             .db
-            .delegation_files(&[(id, turn, None)])
+            .delegation_files(&[(id, turn)])
             .pop()
             .unwrap_or_default();
         let text = format!(
@@ -753,7 +753,7 @@ impl App {
             Vec::new()
         } else {
             self.db
-                .delegation_files(&[(id, message_id, None)])
+                .delegation_files(&[(id, message_id)])
                 .pop()
                 .unwrap_or_default()
         };
@@ -1114,11 +1114,7 @@ impl App {
             .get(&d.id)
             .copied()
             .or(d.message_id)
-            .and_then(|turn| {
-                self.db
-                    .delegation_files(&[(d.id, turn, d.finished_at)])
-                    .pop()
-            })
+            .and_then(|turn| self.db.delegation_files(&[(d.id, turn)]).pop())
             .unwrap_or_default();
         self.handoff_view_with(d, &self.asked_name(&d.to_bot), files)
     }
@@ -1133,7 +1129,7 @@ impl App {
             .iter()
             .map(|d| {
                 let turn = first.get(&d.id).copied().or(d.message_id);
-                (d.id, turn.unwrap_or(i64::MAX), d.finished_at)
+                (d.id, turn.unwrap_or(i64::MAX))
             })
             .collect();
         let files = self.db.delegation_files(&jobs);
@@ -2040,6 +2036,21 @@ mod tests {
             assert_eq!(reply.matches(name).count(), 1, "{name}: {reply}");
         }
         assert!(!reply.contains("privat.csv"), "{reply}");
+        // One that is there only after the end (from the Mac, after a late approval) belongs to it too.
+        let ended = "UPDATE delegations SET finished_at = finished_at - 30000";
+        app.db.conn().execute(ended, []).unwrap();
+        let late = [store("spaet.pdf")];
+        app.db
+            .add_files_message(&bea.id, "", &late, Some(d.id), None)
+            .unwrap();
+        let d = app.db.delegation(d.id).unwrap();
+        assert!(d.finished_at.is_some());
+        let names = |view: &super::HandoffView| -> Vec<String> {
+            view.files.iter().map(|f| f.name.clone()).collect()
+        };
+        let all = ["seite.html", "bild.txt", "spaet.pdf"];
+        assert_eq!(names(&app.handoff_view(&d)), all);
+        assert_eq!(names(&app.handoff_views(&[d])[0]), all);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1240,5 +1240,5 @@ export function ghostFadeOut(ghost, root) {
   else ghost.remove();
 }
 
-/** A draft card the server replaced by a newer version of the same draft is never shown. */
-export const isReplacedCard = message => ['draft', 'secureForm'].includes(message?.card?.kind) && message.card.status === 'replaced';
+/** A card the server replaced by a newer one for the same thing is never shown. */
+export const isReplacedCard = message => ['draft', 'secureForm', 'connect'].includes(message?.card?.kind) && message.card.status === 'replaced';

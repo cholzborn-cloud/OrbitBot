@@ -4838,25 +4838,25 @@ impl Db {
         rows
     }
 
-    /// The files the asked Orbi showed for each of `jobs`, in their order: `(delegation, after, end)`
-    /// takes the rows of that delegation after the message `after` until `end` (`None`: no end), at
-    /// most `DELEGATION_FILE_ROWS`, oldest first. Only rows linked to the delegation count
+    /// The files the asked Orbi showed for each of `jobs`, in their order: `(delegation, after)`
+    /// takes the rows of that delegation after the message `after`, at most `DELEGATION_FILE_ROWS`,
+    /// oldest first, also those that came after its end (a card of the user's Mac, a turn after a late
+    /// approval). Only rows linked to the delegation count
     /// (`add_files_message`): what the Orbi showed meanwhile for somebody else, the user's own order
     /// or another handoff, never goes along (2026-12-30: a private table went to another Orbi).
-    pub fn delegation_files(&self, jobs: &[(i64, i64, Option<i64>)]) -> Vec<Vec<Attachment>> {
+    pub fn delegation_files(&self, jobs: &[(i64, i64)]) -> Vec<Vec<Attachment>> {
         let c = self.c();
         let Ok(mut s) = c.prepare(
             "SELECT attachments FROM messages
               WHERE delegation_id = ?1 AND role = 'bot' AND attachments != '[]' AND id > ?2
-                AND (?3 IS NULL OR created_at <= ?3)
-              ORDER BY id LIMIT ?4",
+              ORDER BY id LIMIT ?3",
         ) else {
             return vec![Vec::new(); jobs.len()];
         };
         jobs.iter()
-            .map(|&(id, after, end)| {
+            .map(|&(id, after)| {
                 let limit = DELEGATION_FILE_ROWS as i64;
-                s.query_map(params![id, after, end, limit], |r| r.get::<_, String>(0))
+                s.query_map(params![id, after, limit], |r| r.get::<_, String>(0))
                     .map(|rows| {
                         rows.filter_map(Result::ok)
                             .flat_map(|files| {
@@ -6256,27 +6256,22 @@ mod tests {
         show("zweiter.html", 1200, Some(second), None);
         // A turn that goes on with the same job.
         show("minutentopf-2.html", 1300, Some(page), None);
-        let lists = |jobs: &[(i64, i64, Option<i64>)]| -> Vec<Vec<String>> {
+        let lists = |jobs: &[(i64, i64)]| -> Vec<Vec<String>> {
             db.delegation_files(jobs)
                 .iter()
                 .map(|files| files.iter().map(|f| f.name.clone()).collect())
                 .collect()
         };
         assert_eq!(
-            lists(&[
-                (page, page_turn, None),
-                (second, second_turn, None),
-                (page, page_turn, Some(1250)),
-            ]),
+            lists(&[(page, page_turn), (second, second_turn),]),
             [
                 vec!["minutentopf.html", "minutentopf-2.html"],
                 vec!["zweiter.html"],
-                vec!["minutentopf.html"],
             ]
         );
         // What went out before the turn that goes on is not told twice.
         let later = db.last_id();
-        assert_eq!(lists(&[(page, later, None)]), [Vec::<String>::new()]);
+        assert_eq!(lists(&[(page, later)]), [Vec::<String>::new()]);
         assert!(lists(&[]).is_empty());
         // Of a job with very many files the oldest rows count, whatever others show in between.
         let (busy, busy_turn) = job_for(&db, &ava, &bea, "Viele Bilder");
@@ -6284,7 +6279,7 @@ mod tests {
             show(&format!("fremd{n}.png"), 5000 + n as i64, None, Some(excel));
             show(&format!("bild{n}.png"), 5000 + n as i64, Some(busy), None);
         }
-        let names = lists(&[(busy, busy_turn, None)]).remove(0);
+        let names = lists(&[(busy, busy_turn)]).remove(0);
         assert_eq!(names.len(), DELEGATION_FILE_ROWS);
         assert_eq!(names[0], "bild0.png");
         assert!(names.iter().all(|n| n.starts_with("bild")));

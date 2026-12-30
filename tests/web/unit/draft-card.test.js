@@ -7,6 +7,8 @@ describe('replaced draft cards', () => {
     for (const status of ['draft', 'sending', 'sent', 'discarded', 'error']) expect(isReplacedCard({ card: { kind: 'draft', status } })).toBe(false);
     expect(isReplacedCard({ card: { kind: 'secureForm', status: 'replaced' } })).toBe(true);
     expect(isReplacedCard({ card: { kind: 'secureForm', status: 'pending' } })).toBe(false);
+    expect(isReplacedCard({ card: { kind: 'connect', status: 'replaced' } })).toBe(true);
+    expect(isReplacedCard({ card: { kind: 'connect', status: 'pending' } })).toBe(false);
     expect(isReplacedCard({ card: { kind: 'question', status: 'replaced' } })).toBe(false);
     expect(isReplacedCard({ text: 'hi' })).toBe(false);
   });

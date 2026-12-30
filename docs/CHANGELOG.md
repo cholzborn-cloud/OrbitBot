@@ -58,8 +58,8 @@
 - An Orbi that answered another one took along files it had made for you or for another job. Now only the files of that
   job go along, in the chat, on the page of the pair and in chains of routines
 - The same sentence came twice, first without and then with its picture. Now it is one message with the picture
-- When an Orbi asked again for the address of one purchase, two equal forms stood in the chat. The new one now takes the
-  place of the old one
+- When an Orbi asked again for the address of one purchase or to connect a plugin, two equal cards stood in the chat. The
+  new one now takes the place of the old one
 - Bold inside italics, and the other way round, shows without raw stars, also while the text is being written
 - If both are in "Auto", an Orbi you asked can have another one search the chats or read a direct chat without a card, as
   far as it may look itself. Groups it is not in, and what two other Orbis wrote each other, still ask
