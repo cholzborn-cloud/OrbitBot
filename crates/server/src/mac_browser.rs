@@ -112,6 +112,8 @@ fn arguments(profile: &Path, locale: &str) -> Vec<String> {
         "--disable-features=MediaRouter,DialMediaRouteProvider",
         "--hide-crash-restore-bubble",
         "--mute-audio",
+        // Chrome takes up to 1 GB for each Orbi otherwise, on the disk of the user.
+        "--disk-cache-size=104857600",
         "--window-size=1280,900",
     ]
     .map(String::from)

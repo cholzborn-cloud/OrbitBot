@@ -32,6 +32,9 @@
 - The line about what an Orbi is doing ends with "…" when there is no room for all of it
 - In light mode the words of a working Orbi, comments in the preview of a code file and the file icon in your own
   message are easier to read. The preview of a text file no longer colors words as if they were code
+- Once you told an Orbi to do something outside its job itself, it did the next thing of that kind without a word. Now it
+  names the right Orbi again when the task is a new one
+- On this Mac the browser of an Orbi keeps at most about 100 MB of visited pages instead of up to 1 GB
 - A submenu you opened with a click and closed at once with Escape no longer opens again by itself
 - Settings on a narrow window: long German words such as "Bildschirmaufnahme" break at a syllable
 - Chat: when you add something to an order while other Orbis work on it, a note about what is still missing no longer
