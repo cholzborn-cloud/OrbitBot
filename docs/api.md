@@ -92,6 +92,7 @@ Codes the web app and the Mac app map to German sentences:
 | `mailbox_unclear` | 409 | A mail that names no mailbox while several are connected: nothing was sent. An Orbi names one with `--account ID`; a draft card then carries the mailbox in `sender` and can be sent. In a background turn (a routine) the answer is a draft card for the user instead of this error. Two accounts of one address are one mailbox |
 | `mailbox_gone` | 502 | The mailbox a draft names is not connected any more. It never goes out from another one; the same address connected again works |
 | `file_only_on_mac` | 409 | `GET /api/attachments/{id}`: the card only points at a file on the user's Mac |
+| `check_image_only` | 409 | `POST /api/orbi/say` with a text and only check images (screenshots of the Orbi): nothing was posted, not even the text. `show:true` sends the picture as the result; else the text goes without files |
 | `file_already_shown` | 409 | `POST /api/orbi/say` with a text and only files the chat shows already (same content): nothing was posted. `show:true` sends them on purpose, also under a new name |
 | `run_unclear` | 504 | `POST /api/orbi/plugins/run`: a payment broke off the same way and may have gone through. Look first, do not run it again |
 | `not_saved` | 500 | `POST /api/orbi/say` or a card: the message could not be saved (a full disk) and is not in the chat. Send the same text again |
@@ -1242,7 +1243,8 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   before is decided as before. The same `idemKey` with the same items and total returns the same order; with
   other items or total it is refused (`order_state`). With another address, gift or date it is refused too, and the pay card, if still open, closes
   (order `cancelled`, card `replaced`): the Orbi orders with a new `idemKey`. A missing address gives an address form
-  and `status:"address_missing"`; the server wakes the Orbi after saving, and it orders again with the same `idemKey`.
+  and `status:"address_missing"` (asked again for the same `idemKey`, the new form replaces the open one: card `replaced` with
+  `replacedBy`, hidden in the app; values sent to the old one fill the new one); the server wakes the Orbi after saving, and it orders again with the same `idemKey`.
   A new order for the same purchase (the same `cartId`, or the same shop and gift recipient with an article of the same name, also to another address)
   closes an older pay card that is still open (order `cancelled`, card `replaced`); while that purchase is being paid it is
   refused (`order_state`).

@@ -6682,6 +6682,16 @@ async fn say_text(app: AppState, me: String, v: Value) -> Res {
             json!({ "ok": true, "kept": kept.len(), "message": CHECK_IMAGE_KEPT }),
         ));
     }
+    if !kept.is_empty() && files.is_empty() {
+        // "So sieht das aus" without the picture would be untrue, and the same words came a second
+        // time with it (2026-12-30): the Orbi decides, nothing is posted.
+        app.record_kept_check_images(&me, &kept);
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "check_image_only",
+            CHECK_IMAGE_NOT_SENT,
+        ));
+    }
     // A file the chat already shows (same content, last 15 minutes) is not sent again (D26).
     // `--show` sends it on purpose: under a new name, or once more.
     let (files, left_out) = if v["show"].as_bool() == Some(true) {
@@ -6824,6 +6834,9 @@ const FILE_ALREADY_SHOWN: &str = "Gesendet, aber ohne Datei: Diese Datei ist sch
 
 /// What the Orbi hears when its text came with nothing but such a file.
 const FILE_NOT_SENT: &str = "Nicht gesendet: Die Datei steht mit gleichem Inhalt schon im Chat. Soll sie unter dem neuen Namen oder noch einmal hin, sende dasselbe mit `--show`. Sonst schick den Text ohne `--file`.";
+
+/// What the Orbi hears when its text came with nothing but a screenshot of its own.
+const CHECK_IMAGE_NOT_SENT: &str = "Nicht gesendet, auch der Text nicht: Das Bild ist ein Bildschirmfoto von dir und gilt als Prüfbild. Ist es das Ergebnis, sende dasselbe mit `--show`. Sonst schick den Text ohne `--file`.";
 
 /// What the Orbi hears when its picture stays out of the chat.
 const CHECK_IMAGE_KEPT: &str =

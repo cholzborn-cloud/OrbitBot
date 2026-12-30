@@ -61,7 +61,8 @@ brief to the user. The sidebar preview even showed the brief and the reply text.
   count toward the cap. Nothing is deleted.
 - **Check images.** A screenshot the Orbi takes to check its own work is recorded by SHA-1 in
   `check_images` and is not attached to the chat. `botctl say --show --file ...` posts it when it is
-  the result.
+  the result. A text that comes with nothing but such a picture is refused as a whole (`check_image_only`, 2026-12-30):
+  posted without it, the same words came a second time with the picture.
 
 ## Addendum (2026-12-07, review fixes of slices 2 and 3)
 

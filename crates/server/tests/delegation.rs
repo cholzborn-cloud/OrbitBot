@@ -1195,6 +1195,56 @@ fn the_line_lists_the_files_the_worker_showed() {
     assert_eq!(files[0]["mediaType"], "text/x-diff", "{files}");
 }
 
+/// B006 and B016: Bea still made a private table for the user while Ava's job waited for her. The
+/// table went along with Ava's job, and its line named a card of the user's own order.
+#[test]
+fn what_the_user_asked_for_meanwhile_stays_out_of_the_job() {
+    let server = ready(&[("ASK_WAIT_SECS", "1")]);
+    let a = id(&server.primary());
+    let b = id(&server.create_bot("Bea"));
+    server.send_text(&b, "job:sleep:3:risky:sayfile:privat.csv");
+    wait_for("Bea to work", Duration::from_secs(10), || {
+        (server.bot(&b)["working"] == true).then_some(())
+    });
+    server.send_text(&a, "job:asknowait:Bea:sayfile:fuer-ava.diff");
+    let approval = wait_for(
+        "the card of the user's order",
+        Duration::from_secs(15),
+        || {
+            let all = server.get("/api/approvals").body;
+            let card = all.as_array()?.iter().find(|x| x["status"] == "pending")?;
+            card["id"].as_i64()
+        },
+    );
+    let d = delegations(&server)[0]["id"].as_i64().unwrap();
+    assert!(
+        line(&server, &a, d)["handoff"]["approval"].is_null(),
+        "a card of the user's own order"
+    );
+    server.post(
+        &format!("/api/approvals/{approval}"),
+        json!({"decision": "deny"}),
+    );
+    wait_settled(&server, Duration::from_secs(20));
+    server.wait_idle(&a);
+    let names = |files: &Value| -> Vec<String> {
+        let list = files.as_array().unwrap().iter();
+        list.map(|f| f["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let files = line(&server, &a, d)["handoff"]["files"].clone();
+    assert_eq!(names(&files), ["fuer-ava.diff"]);
+    let pair = server.get(&format!("/api/pairs/{a}/{b}")).body;
+    assert_eq!(names(&pair["handoffs"][0]["files"]), ["fuer-ava.diff"]);
+    // The user got the table all the same.
+    let table = server.messages(&b).into_iter().find(|m| {
+        m["attachments"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["name"] == "privat.csv"))
+    });
+    assert!(table.is_some());
+}
+
 #[test]
 fn a_late_answer_links_its_reply_row() {
     let server = ready(&[("ASK_WAIT_SECS", "1")]);

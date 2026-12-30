@@ -553,6 +553,7 @@ impl App {
                 json!({"kind":"secureForm", "secretName":TOKEN_SECRET, "label":"Schlüssel des 1Password-Service-Kontos", "secretKind":"api_key", "fields":["value"], "status":"pending"}),
             )
             .map_err(|error| error.to_string())?;
+        self.replace_older_forms(&form);
         Ok(form.id)
     }
 }

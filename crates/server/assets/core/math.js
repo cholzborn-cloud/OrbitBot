@@ -282,7 +282,7 @@ export function inlineMathAt(text, index) {
 
 /**
  * The formula in a sentence that starts at text[index]: "$$…$$" (a block formula of its own) or an inline one (inlineMathAt).
- * Returns { tex, length, display } or null. The renderer (inlineMarkdown) and the streaming repair (withoutMath) both use it.
+ * Returns { tex, length, display } or null. The renderer (inlineMarkdown) and the streaming repair (repairMarkdown) both use it.
  */
 export function sentenceMathAt(text, index) {
   if (text[index] === '$' && text[index + 1] === '$') {
@@ -291,22 +291,6 @@ export function sentenceMathAt(text, index) {
   }
   const math = inlineMathAt(text, index);
   return math ? { ...math, display: false } : null;
-}
-
-/**
- * The text with its formulas taken out, for counting markdown marks outside them: a "$$ … $$" block (also over several lines, as
- * blockMathAt reads it) and the formulas of a sentence (sentenceMathAt). "\$" stays as it stands.
- */
-export function withoutMath(text) {
-  let out = '';
-  for (let i = 0; i < text.length;) {
-    if (text[i] === '\\' && text[i + 1] === '$') { out += '\\$'; i += 2; continue; }
-    const block = text[i] === '$' && text[i + 1] === '$' && /^\$\$[^$]*\$\$/.exec(text.slice(i));
-    const math = block ? { length: block[0].length } : (text[i] === '$' || text[i] === '\\') && sentenceMathAt(text, i);
-    if (math) { i += math.length; continue; }
-    out += text[i++];
-  }
-  return out;
 }
 
 /**

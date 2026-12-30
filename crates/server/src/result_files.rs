@@ -569,7 +569,10 @@ pub fn place(app: &Arc<App>, m: Message, mut files: Vec<Attachment>) {
     let grew = files.len() > m.attachments.len();
     if grew && app.db.last_message_of(&m.bot_id) != Some(m.id) {
         let added = files.split_off(m.attachments.len());
-        if let Ok(late) = app.db.add_bot_message_with(&m.bot_id, "", &added) {
+        if let Ok(late) =
+            app.db
+                .add_files_message(&m.bot_id, "", &added, m.delegation_id, m.request_id)
+        {
             app.push_message(&late);
         }
     }

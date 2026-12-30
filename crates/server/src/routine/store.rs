@@ -216,7 +216,7 @@ impl Db {
         let c = self.conn();
         let Ok(mut rows) = c.prepare(
             "SELECT * FROM messages WHERE bot_id = ?1 AND role = 'bot' AND error = 0 AND id > ?2
-               AND ((request_id = ?2 AND msg_kind IS NOT NULL) OR (msg_kind IS NULL AND delegation_id IS NULL AND id > ?3))
+               AND ((request_id = ?2 AND msg_kind IS NOT NULL) OR (msg_kind IS NULL AND delegation_id IS NULL AND (request_id IS NULL OR request_id = ?2) AND id > ?3))
              ORDER BY id",
         ) else {
             return Vec::new();

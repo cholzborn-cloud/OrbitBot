@@ -116,6 +116,39 @@ impl Db {
         found(self.message(id))
     }
 
+    /// An Orbi's row with files outside the say gate. `delegation_id`: the handoff it was made for,
+    /// `request_id`: the request; so files never pass to somebody else with another job
+    /// (`Db::delegation_files`).
+    pub fn add_files_message(
+        &self,
+        bot_id: &str,
+        text: &str,
+        attachments: &[Attachment],
+        delegation_id: Option<i64>,
+        request_id: Option<i64>,
+    ) -> DbResult<Message> {
+        let id = {
+            let c = self.conn();
+            let id = Self::next_message_id(&c)?;
+            c.execute(
+                "INSERT INTO messages (id, bot_id, role, text, attachments, delegation_id, request_id, created_at) VALUES (?, ?, 'bot', ?, ?, ?, ?, ?)",
+                params![id, bot_id, text, serde_json::to_string(attachments)?, delegation_id, request_id, now()],
+            )?;
+            id
+        };
+        found(self.message(id))
+    }
+
+    /// The turn `id` carries out something for delegation `delegation_id` in the Orbi's own chat (a
+    /// late answer to its card): what it shows belongs to that job.
+    pub fn link_to_delegation(&self, id: i64, delegation_id: i64) -> DbResult<()> {
+        self.conn().execute(
+            "UPDATE messages SET delegation_id = ? WHERE id = ?",
+            params![delegation_id, id],
+        )?;
+        Ok(())
+    }
+
     /// The asked Orbi's `botctl say --here` sentence of delegation `delegation_id`, as a bubble in
     /// its own chat (ADR 23): marked `here` and linked to the delegation, part of no request.
     /// Once per delegation, not per turn: `None` when the delegation has its sentence already (a
@@ -374,6 +407,29 @@ impl Db {
             "UPDATE messages SET text = ? WHERE id = ? AND msg_kind = 'final' \
              AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = messages.bot_id AND u.role = 'user' AND u.status_ask = 0 AND u.id > messages.id)",
             params![text, id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        found(self.message(id)).map(Some)
+    }
+
+    /// `files` join the bubble `id`, which becomes the final answer with `is_final`. `None` if the
+    /// user wrote after it.
+    pub fn add_files_to_bubble(
+        &self,
+        id: i64,
+        files: &[Attachment],
+        is_final: bool,
+    ) -> DbResult<Option<Message>> {
+        let Some(mut all) = self.message(id).map(|m| m.attachments) else {
+            return Ok(None);
+        };
+        all.extend(files.iter().cloned());
+        let changed = self.conn().execute(
+            "UPDATE messages SET attachments = ?, msg_kind = CASE WHEN ? THEN 'final' ELSE msg_kind END WHERE id = ? \
+             AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.bot_id = messages.bot_id AND u.role = 'user' AND u.status_ask = 0 AND u.id > messages.id)",
+            params![serde_json::to_string(&all)?, is_final, id],
         )?;
         if changed == 0 {
             return Ok(None);

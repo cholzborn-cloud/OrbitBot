@@ -960,6 +960,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn asking_again_for_one_purchase_leaves_one_open_address_form() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let mut forms = Vec::new();
+        for key in ["k1", "k2", "k1"] {
+            let reply = super::super::order::create(&app, &bot, &body(key))
+                .await
+                .unwrap();
+            assert_eq!(reply["status"], "address_missing");
+            forms.push(reply["messageId"].as_i64().unwrap());
+        }
+        let status = |id: i64| app.db.message(id).unwrap().card.unwrap()["status"].clone();
+        // The other purchase keeps its own form: only that one wakes the Orbi for it.
+        assert_eq!(
+            [status(forms[0]), status(forms[1]), status(forms[2])],
+            ["replaced", "pending", "pending"]
+        );
+        // The first one was open in a dialog: what the user typed counts all the same, once.
+        let address = json!({"name": "Anna", "street": "Weg 1", "zip": "80331", "city": "München"});
+        app.fill_secure_form(forms[0], &address).unwrap();
+        assert_eq!(status(forms[2]), "saved");
+        assert_eq!(events(&app, &bot), 1);
+        assert_eq!(
+            app.fill_secure_form(forms[0], &address).unwrap_err().code,
+            "form_already_filled"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_purchase_form_wakes_the_orbi_once_and_becomes_the_default_address() {
         let app = crate::runner::test_app();
         let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;

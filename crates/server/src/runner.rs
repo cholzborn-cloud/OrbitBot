@@ -6169,22 +6169,29 @@ impl App {
             r.group.clone()
         });
         // In a delegation the text is the answer to the other Orbi, as without files.
-        let serving = self.with_run(bot_id, |r| r.serving).is_some();
+        let (serving, turn) = self.with_run(bot_id, |r| (r.serving, r.turn));
+        // Also a turn that only brings the user's late answer to a card of the job.
+        let job = serving.or_else(|| {
+            let turn = self.db.message(turn).filter(|m| m.role == "event")?;
+            turn.delegation_id
+        });
         self.post_files(
             bot_id,
             group.as_deref(),
-            if serving { "" } else { text },
+            if serving.is_some() { "" } else { text },
             files,
+            job,
         );
     }
 
-    /// An Orbi message with files, in its group or its direct chat.
+    /// An Orbi message with files, in its group or its direct chat. `job`: the handoff they are for.
     fn post_files(
         &self,
         bot_id: &str,
         group: Option<&str>,
         text: &str,
         files: &[crate::db::Attachment],
+        job: Option<i64>,
     ) {
         let text = self.vault.mask(text.trim());
         match group.filter(|g| self.db.group(g).is_some()) {
@@ -6194,7 +6201,7 @@ impl App {
             None => {
                 let Some(m) = self
                     .db
-                    .add_bot_message_with(bot_id, &text, files)
+                    .add_files_message(bot_id, &text, files, job, None)
                     .report("save an Orbi message with files")
                 else {
                     return;
