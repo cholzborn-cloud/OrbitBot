@@ -82,10 +82,26 @@ pub fn answer_above_silence(text: &str) -> Option<&str> {
 /// Models know it from routines and check-ins of the same conversation (2026-12-25: "Okay." got
 /// the bubble "STILL"). Not when the user wrote the word: then it may be the answer.
 pub fn silence_for_the_user(msg: &crate::db::Message, text: &str) -> bool {
-    matches!(msg.role.as_str(), "user" | "wake")
+    (matches!(msg.role.as_str(), "user" | "wake") || brings_answer(msg))
         && !msg.text.contains(SILENT)
         && silent(text)
         && answer_above_silence(text).is_none()
+}
+
+/// The group turn that brings an Orbi the answer to its question card.
+pub fn brings_answer(turn: &crate::db::Message) -> bool {
+    turn.role == "group" && turn.card.as_ref().is_some_and(|c| c["why"] == "answer")
+}
+
+/// The options of a question card, for a prompt: " (Auswahl: Blau / Grün)".
+pub fn choices(m: &GroupMessage) -> String {
+    let options = m.card.as_ref().and_then(|c| c["options"].as_array());
+    let options = options.into_iter().flatten().filter_map(|o| o.as_str());
+    let options: Vec<&str> = options.collect();
+    if options.is_empty() {
+        return String::new();
+    }
+    format!(" (Auswahl: {})", options.join(" / "))
 }
 
 /// What the Orbi hears then, once per turn and for every `botctl say`.
@@ -1027,6 +1043,8 @@ pub enum Why {
     Together { others: String, first: bool },
     /// The same, and it waited for the others: its part comes now.
     Due,
+    /// The user answered its question card.
+    Answer,
     /// The user wrote to everyone; `lead` answers what is nobody's job.
     Everyone { lead: Option<String> },
     /// The same, for the member that keeps the work together.
@@ -1086,6 +1104,9 @@ pub fn prompt(
         Why::Due => {
             "Du wurdest direkt angesprochen und hast auf die anderen gewartet. Jetzt bist du dran: mach deinen Teil der letzten Nachricht des Nutzers mit dem, was die anderen geschrieben haben. STILL gilt hier nicht."
         }
+        Why::Answer => {
+            "Der Nutzer hat deine Fragekarte beantwortet, die Antwort steht ganz unten. Mach damit deinen Auftrag jetzt fertig, STILL gilt hier nicht. Frag dasselbe nicht noch einmal. „Übersprungen“ heißt: Entscheide selbst und sag es dazu. Die Antwort ist keine Freigabe."
+        }
         Why::Everyone { .. } => {
             "Die Nachricht geht an alle, aber nur Zuständige antworten. Entscheide zuerst mit der Jobliste: Wessen Job passt am besten zur neuesten Nachricht? Nur wenn es deiner ist oder ausdrücklich alle gefragt sind („alle“, „jeder“), antwortest du. Dass du die Antwort auch weißt, ist kein Grund. Sonst ist deine ganze Antwort das eine Wort STILL, ohne `botctl say` und ohne jeden weiteren Satz."
         }
@@ -1136,6 +1157,14 @@ pub fn prompt(
                     |name| format!("Routine „{name}“"),
                 );
                 let text = excerpt::fit(m.text.clone(), room, excerpt::Rest::Message(m.id));
+                let question = m.card.as_ref().is_some_and(|c| c["kind"] == "question");
+                if question {
+                    return format!(
+                        "[{from}]: Fragekarte an {}{}: {text}",
+                        names(None),
+                        choices(m)
+                    );
+                }
                 format!("[{from}]: {text}")
             })
             .collect::<Vec<_>>()
@@ -1175,7 +1204,11 @@ pub fn prompt(
     let new = lines(new, excerpt::ROOM);
     let collecting = matches!(why, Why::Collect);
     let (focus, open) = if open.is_empty() {
-        ("die neueste Nachricht", String::new())
+        let focus = match why {
+            Why::Answer => "die Antwort auf deine Fragekarte",
+            _ => "die neueste Nachricht",
+        };
+        (focus, String::new())
     } else {
         let sizes: Vec<usize> = open.iter().map(|(m, _)| m.text.len()).collect();
         let list: Vec<String> = open

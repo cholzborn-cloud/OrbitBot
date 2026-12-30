@@ -1,6 +1,7 @@
 //! Group conversations as they run: who gets a turn, the rounds, the turn prompt and the stop
 //! (the rules are in `group.rs`). A child module of `runner`, so it shares its private state.
 
+use super::group_question::is_question;
 use super::{App, BotState, RunEnd, lock};
 use crate::db::{Bot, GroupMessage, Message, Report};
 use crate::mission::{MissionStatus, gate, text};
@@ -25,7 +26,7 @@ fn is_over(turns: &[Message]) -> bool {
 }
 
 /// A message the user wrote into a group.
-fn is_users(m: &GroupMessage) -> bool {
+pub(super) fn is_users(m: &GroupMessage) -> bool {
     m.sender.is_none() && m.routine.is_none() && m.kind.is_none()
 }
 
@@ -47,6 +48,18 @@ fn first_round(t: &Message) -> bool {
 fn each_answers(turns: &[Message], m: &GroupMessage) -> bool {
     let several = turns.iter().filter(|t| first_round(t)).count() > 1;
     several && (!turns.iter().any(|t| flag(t, "all")) || crate::group::asks_everyone(&m.text))
+}
+
+/// The text of a later turn of `bot`: what the user asked this Orbi. One that only another Orbi
+/// named has no request of the user, so no words of theirs can waive its cards.
+pub(super) fn words_for(asked: &GroupMessage, turns: &[Message], bot: &str) -> String {
+    let was_asked =
+        asked.routine.is_none() && turns.iter().any(|t| t.bot_id == bot && first_round(t));
+    if was_asked {
+        asked.text.clone()
+    } else {
+        String::new()
+    }
 }
 
 impl App {
@@ -89,8 +102,13 @@ impl App {
             .and_then(|id| self.db.group_message(id))
             .and_then(|r| r.sender);
         let named = crate::group::route(text, &members, replied.as_deref());
-        let all = named.is_none();
-        let mut team = named.unwrap_or(g.members);
+        // While a question card waits, a message to nobody in particular is its answer.
+        let askers = match &named {
+            None => self.typed_answer_goes_to(group, text),
+            Some(_) => Vec::new(),
+        };
+        let all = named.is_none() && askers.len() != 1;
+        let mut team = named.unwrap_or(if askers.is_empty() { g.members } else { askers });
         let names: Vec<&str> = members.iter().map(|b| b.name.as_str()).collect();
         let by_name = !crate::group::called(text, &names).is_empty();
         if by_name {
@@ -112,6 +130,7 @@ impl App {
             .submit_group_message(group, key, text, reply_to, files, &round)?;
         let m = crate::db::found(self.db.group_message(id))?;
         self.send(json!({ "type": "groupMessage", "message": m }));
+        self.close_questions(group, &team, id);
         self.start_first_round(id);
         Ok(m)
     }
@@ -485,13 +504,7 @@ impl App {
         // A paused member is asked by the user only, never by a routine's discussion.
         let takes_part = |bot: &str| asked.routine.is_none() || !self.sits_out(bot);
         let follow = |bot: &str, why: &str, back: bool| {
-            // The turn's text is what the user asked this Orbi. One that only another Orbi
-            // named has no request of the user, so no words of theirs can waive its cards.
-            let was_asked = asked.routine.is_none()
-                && turns
-                    .iter()
-                    .any(|t| t.bot_id == bot && is(t, "round", json!(1)));
-            let text = if was_asked { asked.text.as_str() } else { "" };
+            let text = words_for(&asked, &turns, bot);
             let mut next = json!({
                 "groupId": group, "groupMessageId": root, "all": card["all"], "why": why,
                 "round": round + 1, "after": seen(bot), "upto": newest,
@@ -503,7 +516,7 @@ impl App {
             if back {
                 next["back"] = json!(true);
             }
-            self.group_turn(bot, text, &next);
+            self.group_turn(bot, &text, &next);
         };
         // Members may stay silent (maintainer, 2026-12-03), but the user always gets an answer: if
         // nobody wrote anything, the lead has to, once. A member whose finished text the job
@@ -661,6 +674,8 @@ impl App {
                 // A late answer to an older message of the user does not belong here.
                 .filter(|m| turns.iter().any(|t| m.sender.as_ref() == Some(&t.bot_id)))
                 .filter(|m| !crate::group::NOTICES.contains(&m.text.as_str()))
+                // A question card is for the user.
+                .filter(|m| !is_question(m))
                 .collect();
             if unread.is_empty() {
                 continue;
@@ -726,6 +741,8 @@ impl App {
                 .iter()
                 .take(crate::group::MAX_TURNS.saturating_sub(turns.len()))
                 .for_each(|(bot, back)| follow(bot, "asked", *back));
+        } else if self.waits_for_answer(group, root) {
+            // The user decides first: then the asker goes on, and everything else comes after it.
         } else if let Some(bot) = due {
             follow(&bot, "due", false);
         } else if asked.routine.is_none() && self.collect_open(group) {
@@ -1061,6 +1078,8 @@ impl App {
                 let own = x.sender.as_deref().and_then(|id| self.db.bot(id));
                 *alone
                     || !x.attachments.is_empty()
+                    // It asks back: the user is next.
+                    || is_question(x)
                     || crate::group::takes_up(
                         &x.text,
                         &crate::group::part_of(
@@ -1309,6 +1328,10 @@ impl App {
         };
         let members: Vec<Bot> = g.members.iter().filter_map(|id| self.db.bot(id)).collect();
         let mut asked = turn.text.clone();
+        if let Some(told) = turn.card.as_ref().and_then(|c| c["answers"].as_str()) {
+            asked.push('\n');
+            asked.push_str(told);
+        }
         for (m, _) in self.open_in_group(turn) {
             asked.push('\n');
             asked.push_str(&m.text);
@@ -1359,6 +1382,7 @@ impl App {
             Some("finish") => Why::Finish,
             Some("must") => Why::Must,
             Some("due") => Why::Due,
+            Some("answer") => Why::Answer,
             Some("collect") => Why::Collect,
             Some("welcome") if card["lead"] == true => Why::WelcomeLead,
             Some("welcome") => Why::Welcome,
@@ -1458,6 +1482,9 @@ impl App {
                 "\n\nDas hat {user} gestoppt. Mach nichts davon weiter oder fertig, auch nicht nebenbei, erwähne es nicht und biete es nicht an, außer die neue Nachricht bittet ausdrücklich darum (gestoppt, keine neue Freigabe):\n{}\n",
                 stopped.join("\n")
             ));
+        }
+        if let Some(line) = self.answer_line(trigger, &g.id, root) {
+            prompt.push_str(&self.vault.mask(&line));
         }
         // It remembers writing its answer and takes it for sent.
         let roots = std::iter::once(root).chain(open.iter().map(|(m, _)| m.id));

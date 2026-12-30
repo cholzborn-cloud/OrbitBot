@@ -173,7 +173,7 @@ impl App {
         self.push_group_message(m);
     }
 
-    fn push_group(&self, group: &str) {
+    pub(super) fn push_group(&self, group: &str) {
         if let Some(group) = self.db.group(group) {
             self.send(json!({ "type": "group", "group": self.group_view(&group) }));
         }
@@ -194,11 +194,15 @@ impl App {
         let text = self.without_own_name(bot_id, &self.vault.mask(text.trim()));
         let prior_final = self.db.group_final_of(root, bot_id);
         let user_after = prior_final.is_some_and(|id| self.db.group_user_wrote_after(&group, id));
-        // What it collects comes on top of its earlier answer and never replaces it.
+        // What it collects, or says after the user answered its card, comes on top of its earlier
+        // answer and never replaces it.
         let collecting = self
             .db
             .message(self.with_run(bot_id, |r| r.turn))
-            .is_some_and(|t| t.card.is_some_and(|c| c["why"] == "collect"));
+            .is_some_and(|t| {
+                t.card
+                    .is_some_and(|c| c["why"] == "collect" || c["why"] == "answer")
+            });
         let earlier_turn = prior_final.is_some_and(|id| {
             if collecting {
                 return true;

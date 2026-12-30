@@ -846,6 +846,9 @@ case "$heard_text" in
   *"Noch nicht gesendet: Auf "*)
     if [ -e "$control/job-silent" ]; then text "STILL"; else text "$(cat "$control/$bot.last-text")"; fi
     ;;
+  # The user answered the question card of this member, by tapping or typing (tests/groups.rs).
+  "[group]"*"Antwort auf deine Fragekarte:"*) text "group-picked-$bot" ;;
+  "[group]"*"Deine Fragekarte "*" ging mit der neuesten Nachricht zu"*) text "group-typed-$bot" ;;
   # The turn left a message of the user without anything in the chat (tests/unanswered.rs):
   # recorded, then $control/ask.sh runs if there, then an answer unless $control/ask-silent.
   *"Noch keine Antwort im Chat:"*)
@@ -958,8 +961,9 @@ case "$heard_text" in
     text direct-history-done
     ;;
   "[group]"*"</earlier_history>"*group-question*)
+    botctl say "Für den Flyer fehlt mir noch die Farbe." > /dev/null
     botctl question '{"title":"Welche Farbe?","options":["Blau","Grün"]}' > "$control/group-question.out" 2>&1
-    text "Welche Farbe, blau oder grün?"
+    text "Ich habe gefragt."
     ;;
   "[group]"*"</earlier_history>"*group-draft*)
     botctl draft --channel email --to "a@example.com" --subject "Test" "Hallo" > "$control/group-draft.out" 2>&1

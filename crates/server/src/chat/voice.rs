@@ -9,8 +9,9 @@
 //!
 //! Everything is additive: old rows read as NULL and old groups have no request row.
 
-use crate::db::{Attachment, Db, DbResult, GroupMessage, found, now};
+use crate::db::{Attachment, Db, DbResult, GroupMessage, Message, found, now};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS group_requests (
@@ -110,6 +111,76 @@ impl Db {
             id
         };
         found(self.group_message(id))
+    }
+
+    /// A question card of an Orbi: a row of the group whose text is the question (`group_question.rs`).
+    /// In a request of the user the first member to speak claims the voice, with a card too.
+    pub fn add_group_question(
+        &self,
+        group: &str,
+        request: Option<i64>,
+        sender: &str,
+        text: &str,
+        card: &Value,
+    ) -> DbResult<GroupMessage> {
+        if let Some(request) = request {
+            self.claim_group_voice(request, group, sender)?;
+        }
+        let id = {
+            let c = self.conn();
+            let id = Self::next_message_id(&c)?;
+            c.execute(
+                "INSERT INTO group_messages (id, group_id, sender, text, card, request_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![id, group, sender, text, card.to_string(), request, now()],
+            )?;
+            id
+        };
+        found(self.group_message(id))
+    }
+
+    /// Every question card of a group, oldest first.
+    pub fn group_questions(&self, group: &str) -> Vec<GroupMessage> {
+        let ids: Vec<i64> = {
+            let c = self.conn();
+            let read = || -> rusqlite::Result<Vec<i64>> {
+                c.prepare("SELECT id FROM group_messages WHERE group_id = ? AND card IS NOT NULL AND json_extract(card, '$.kind') = 'question' ORDER BY id")?
+                    .query_map([group], |r| r.get(0))?
+                    .collect()
+            };
+            read().unwrap_or_default()
+        };
+        ids.into_iter()
+            .filter_map(|id| self.group_message(id))
+            .collect()
+    }
+
+    /// Answered question cards (`id`, new text, card) and the turn that brings the answer to the
+    /// asker, in one write: no card is answered without a turn that knows it.
+    pub fn answer_group_questions(
+        &self,
+        cards: &[(i64, String, Value)],
+        asker: &str,
+        words: &str,
+        turn: &Value,
+    ) -> DbResult<Message> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let id = Self::next_message_id(&tx)?;
+        tx.execute(
+            "INSERT INTO messages (id, bot_id, role, text, card, status, created_at) VALUES (?, ?, 'group', ?, ?, 'queued', ?)",
+            params![id, asker, words, turn.to_string(), now()],
+        )?;
+        for (card_id, text, card) in cards {
+            let mut card = card.clone();
+            card["answeredBy"] = json!(id);
+            tx.execute(
+                "UPDATE group_messages SET text = ?, card = ? WHERE id = ?",
+                params![text, card.to_string(), card_id],
+            )?;
+        }
+        tx.commit()?;
+        drop(c);
+        found(self.message(id))
     }
 
     /// The Orbis other than `bot_id` that posted a text in this request, oldest first, each once

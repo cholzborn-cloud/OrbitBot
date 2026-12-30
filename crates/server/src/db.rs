@@ -3706,6 +3706,7 @@ impl Db {
                 "SELECT * FROM group_messages WHERE group_id = ?1 AND sender = ?2 AND id > ?3
                  AND kind IS NULL AND (msg_kind IS NULL OR msg_kind IN ('interim', 'final'))
                  AND text NOT IN (?4, ?5)
+                 AND (card IS NULL OR json_extract(card, '$.kind') IS NOT 'question')
                  ORDER BY id DESC LIMIT 1",
                 params![
                     group,
