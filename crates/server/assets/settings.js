@@ -17,7 +17,7 @@ import { liven, mountAll } from './core/orbi.js';
 import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } from './core/models.js';
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
-import { dictationChoice, refreshMacDictation } from './core/dictation.js';
+import { dictationChoice, known as dictationShape, macDictation, refreshMacDictation } from './core/dictation.js';
 import { dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
@@ -114,6 +114,8 @@ let pageError = '';   // shown as a red band under the title when an action on t
 let loadError = null; // { page, message } when the data of a page could not be loaded
 let instructionsError = ''; // the profile page still works without the shared instructions
 const scrollPositions = new Map();
+let scrollSettled = false; // the open page stands where it belongs: a repaint keeps the place the user scrolled to
+let bandShown = ''; // the pageError that is on the page: only a new one brings the page to its top, where the band stands
 const SAVED_ON_LEAVE = ['[data-input-setting="name"]', '[data-input-setting="occupation"]']; // saved when the field is left, without a button
 const DRAFT_FIELDS = ['[data-instructions]', '#settingsRuleContains', ...SAVED_ON_LEAVE];
 let painting = false;
@@ -244,7 +246,7 @@ function build() {
 function guarded(handler, saves = false) {
   return async event => {
     const sequence = loadSequence;
-    pageError = '';
+    pageError = bandShown = '';
     try { await handler(event); }
     catch (error) {
       // On another page by now, or closed: the band there would not say what failed, so a toast does.
@@ -275,6 +277,7 @@ export async function openSettings(page = 'general', anchor = null) {
   loadError = null;
   if (page !== 'dictation') endTrial();
   currentPage = page;
+  scrollSettled = false; // until this page stands, the place on screen is still the one of the page before
   pendingAnchor = anchor;
   void root.offsetWidth; // the first open has just built the window: without this it would appear without its fade
   root.classList.add('open');
@@ -312,6 +315,7 @@ export async function openSettings(page = 'general', anchor = null) {
     const at = document.activeElement, above = at?.closest('[role="dialog"], [role="alertdialog"]') && !at.closest('[data-exiting]'); // the search opened while the page loaded keeps its field
     if (!whatOpen && !root.contains(at) && !above) root.focus({ preventScroll: true }); // the dialog itself, unless a field was chosen while the page loaded: no focus ring on the first row; Tab goes on from here
     restoreScroll();
+    scrollSettled = true;
   });
 }
 
@@ -320,6 +324,7 @@ export function closeSettings() {
   if (!root?.classList.contains('open')) return;
   scrollPositions.set(currentPage, scroller().scrollTop);
   root.classList.remove('open');
+  scrollSettled = false;
   endTrial();
   readCurrent(); // what arrived behind the settings is seen now
   syncPermissionPolling();
@@ -361,6 +366,8 @@ function pageTitle(page, failed = false) {
 
 function render() {
   if (!content) return;
+  if (scrollSettled) scrollPositions.set(currentPage, pageError && pageError !== bandShown && !['providers', 'programs'].includes(currentPage) ? 0 : scroller().scrollTop); // restoreScroll() puts it back
+  bandShown = pageError;
   paintProfile();
   if (loadError?.page === currentPage) {
     content.innerHTML = `${pageTitle(currentPage, true)}${errorBand(loadError.message, 'reload-page')}`;
@@ -386,6 +393,7 @@ function render() {
   runStepper = null;
   try { content.innerHTML = `${pageTitle(currentPage)}${pageError ? errorBand(pageError) : ''}${renderers[currentPage]()}`; } finally { painting = false; }
   applyCss(content);
+  if (['workspace', 'dictation'].includes(currentPage)) drawnDictation = dictationShape(cache.dictation);
   if (currentPage === 'dictation') showProgress(content, cache.dictation);
   mountAll(content);
   hydrateRuns();
@@ -473,18 +481,23 @@ async function loadNative(valid) {
 
 const listOpen = () => !!document.querySelector('.popover:not([data-exiting])');
 const onDictationPage = () => root?.classList.contains('open') && ['workspace', 'dictation'].includes(currentPage);
+/** A model loads, or macOS asks about Apple's recognition (`state` alone says "ready" then, if a model is in use). */
+const dictationBusy = state => modelsBusy(state) || state?.state === 'installing' || state?.apple?.state === 'installing';
 /** Dictation on this Mac: its state, asked again while it installs. */
 let dictationTimer = 0;
+let drawnDictation; // the state the page shows: while a download runs, only its numbers may differ without a repaint
 async function loadDictation() {
   clearTimeout(dictationTimer);
   const state = await refreshMacDictation();
   cache.dictation = state;
   clearTimeout(dictationTimer);
-  if (!onDictationPage()) return;
-  if (modelsBusy(state) && currentPage === 'dictation' && state.models.every(model => content.querySelector(`[data-model-row="${CSS.escape(model.id)}"][data-state="${model.state}"]`))) showProgress(content, state);
+  const busy = dictationBusy(state);
+  // Closed or on another page: still followed to the end, so the chat learns that it can dictate now.
+  if (!onDictationPage()) { if (busy) dictationTimer = setTimeout(loadDictation, 5000); return; }
+  if (busy && dictationShape(state) === drawnDictation) showProgress(content, state);
   else if (listOpen()) { dictationTimer = setTimeout(loadDictation, 1000); return; } // not under an open list
   else render();
-  if (modelsBusy(state) || state?.state === 'installing') dictationTimer = setTimeout(loadDictation, modelsBusy(state) ? 1000 : 3000);
+  if (busy) dictationTimer = setTimeout(loadDictation, modelsBusy(state) ? 1000 : 3000);
 }
 
 // The last known Mac permissions survive a restart: the page shows them at once and only changes when a fresh read differs.
@@ -1784,7 +1797,13 @@ async function onClick(event) {
   else if (action === 'sec-toggle') toggleSection(event.target.closest('[data-action]').dataset.section);
   else if (action === 'own-add') pickOwn(event.target.closest('[data-action]').dataset.bot);
   else if (action?.startsWith('dictation-')) await dictationAction(action, event.target.closest('[data-action]').dataset.model, { reload: loadDictation, chooseMac: () => updateSettings({ dictationOn: 'mac' }, null) });
-  else if (action === 'mac-dictation-install') { await nativeInvoke('dictation_install'); await updateSettings({ dictationOn: 'mac' }, null); await loadDictation(); }
+  else if (action === 'mac-dictation-install') {
+    // While the server dictates, setting Apple up changes nothing yet: macOS may still refuse. "Use" changes over.
+    const serverDictates = can('speech') && store.get().serverState?.speech && dictationChoice() !== 'mac';
+    await nativeInvoke('dictation_install');
+    if (!serverDictates) await updateSettings({ dictationOn: 'mac' }, null);
+    await loadDictation();
+  }
   else if (action === 'mac-dictation-remove') {
     if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
     await loadDictation();
@@ -2043,7 +2062,11 @@ onServerEvent(value => {
 });
 
 // The Mac's dictation changed (installed, or chosen in another place): the open page follows.
-window.addEventListener('orbit:dictation', () => { if (onDictationPage() && !listOpen() && !content.contains(document.activeElement)) render(); });
+window.addEventListener('orbit:dictation', () => {
+  if (onDictationPage()) { if (!listOpen() && !content.contains(document.activeElement)) render(); return; }
+  // The window was loaded anew (another language) while a model loads: followed from here too.
+  if (dictationBusy(macDictation())) { clearTimeout(dictationTimer); dictationTimer = setTimeout(loadDictation, 5000); }
+});
 window.addEventListener('orbit:resync', () => followChange(currentPage, true));
 
 /** What another window (or an Orbi) changed shows on the open page: `changed` names the area, never its content. */

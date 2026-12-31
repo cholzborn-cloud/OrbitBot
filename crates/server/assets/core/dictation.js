@@ -22,7 +22,7 @@ export async function macDictationProblem() {
 }
 
 // The numbers of a running download are no change of the state: the chat need not follow every megabyte.
-const known = state => JSON.stringify(state, (key, value) => (key === 'loaded' || key === 'free' ? undefined : value));
+export const known = state => JSON.stringify(state, (key, value) => (key === 'loaded' || key === 'free' ? undefined : value));
 /** Asks the Mac app again; a Mac app without the command (or no Mac) leaves null. */
 export async function refreshMacDictation() {
   if (!hasNative()) return null;
