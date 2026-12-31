@@ -87,5 +87,11 @@
     event.preventDefault();
     port1.postMessage('missing');
   };
-  addEventListener('click', () => { removeEventListener('click', hold); addEventListener('click', hold); }, true);
+  // The same for a form the page does not handle itself: the policy sends none, but Chromium leaves the page for its own error page.
+  const keep = event => {
+    if (event.defaultPrevented || (event.submitter?.formMethod || event.target.method) === 'dialog') return;
+    event.preventDefault();
+    port1.postMessage('missing');
+  };
+  for (const [name, last] of [['click', hold], ['submit', keep]]) addEventListener(name, () => { removeEventListener(name, last); addEventListener(name, last); }, true);
 })();

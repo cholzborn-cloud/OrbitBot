@@ -141,8 +141,10 @@ test('a form that would really be sent goes nowhere', async ({ page, context }) 
   const out = `http://localhost:${outside.address().port}/form`;
   const forms = [out, '/api/bots'].flatMap(action => ['get', 'post'].flatMap(method => ['', '_blank'].map(target => ({ action, method, target }))));
   const { frame } = await open(page, ['senden.html', `<!doctype html>${forms.map(({ action, method, target }, i) => `<form action="${action}" method="${method}" target="${target}"><input name="name" value="geheim"><button id="send${i}">Los</button></form>`).join('')}`]);
+  await frame.locator('input').first().fill('noch da');
   for (const i of forms.keys()) await frame.locator(`#send${i}`).click();
   await page.waitForTimeout(1500);
+  await expect(frame.locator('input').first()).toHaveValue('noch da'); // the page did not start again
   expect(reached).toEqual([]);
   expect(answers.filter(([path, status]) => !path.endsWith('/preview') && status < 400)).toEqual([]);
   expect(popups).toBe(0);
