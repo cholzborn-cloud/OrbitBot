@@ -790,11 +790,11 @@ fn is_it(item: &Value, found: &Value) -> bool {
             // Another number is another door, also of the same chain in the same town. But "350 5th
             // Avenue" is "5th Avenue 350", and "1010 Wien" is the town of "Graben 5, 1010 Wien".
             let (a, b) = (door_numbers(&ours), door_numbers(&theirs));
-            let said = |numbers: &[String], address: &str| {
+            let more = |numbers: &[String], address: &str| {
                 let all = digits_of(address);
-                numbers.iter().any(|n| all.contains(n))
+                numbers.iter().any(|n| !all.contains(n))
             };
-            let apart = !a.is_empty() && !b.is_empty() && !said(&a, &theirs) && !said(&b, &ours);
+            let apart = more(&a, &theirs) && more(&b, &ours);
             named && !apart && shared(&ours, &theirs)
         }
     }
@@ -1190,6 +1190,19 @@ mod tests {
             let ours = json!({"name": "Pizzeria Roma", "address": ours});
             let theirs = json!({"name": "Pizzeria Roma", "address": theirs});
             assert!(is_it(&ours, &theirs), "{ours} / {theirs}");
+        }
+        // A number both share (the street's, the town's) does not make two doors one.
+        for (ours, theirs) in [
+            ("350 5th Avenue, New York", "900 5th Avenue, 10118 New York"),
+            ("Graben 5 1010 Wien", "Kärntner Straße 9, 1010 Wien"),
+            (
+                "Straße des 17. Juni 135, Berlin",
+                "Straße des 17. Juni 1, 10623 Berlin",
+            ),
+        ] {
+            let ours = json!({"name": "Pizzeria Roma", "address": ours});
+            let theirs = json!({"name": "Pizzeria Roma", "address": theirs});
+            assert!(!is_it(&ours, &theirs), "{ours} / {theirs}");
         }
         // The whole name wins over a longer one that stands first.
         let express = json!({"name": "Pizzeria Roma Express", "address": "Hohenzollernstraße 5, 80801 München"});
