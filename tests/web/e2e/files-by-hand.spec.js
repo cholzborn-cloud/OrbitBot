@@ -70,6 +70,28 @@ test('a file sent in one window leaves the composer of the other, and stays with
   expect((await stored(request)).sort()).toEqual(['eins.txt', 'zwei.txt']);
 });
 
+test('a file attached in one window reaches the other, which keeps it on reply, attach and send', async ({ page, request }) => {
+  await request.post(`/api/bots/${bot.id}/messages`, { data: { text: 'Worauf geantwortet wird' } });
+  const other = await page.context().newPage();
+  await other.goto(`/#bot=${bot.id}`);
+  const asked = other.locator('#chatColumn .chat-bubble.user', { hasText: 'Worauf geantwortet wird' });
+  await expect(asked).toBeVisible();
+  await page.locator('#chatFile').setInputFiles(text('eins.txt'));
+  await expect(chip(other, 'eins.txt')).toBeVisible();
+  await asked.click({ button: 'right' });
+  await other.getByRole('menuitem', { name: 'Antworten' }).click();
+  await expect(other.locator('#chatReply.on')).toBeVisible();
+  await expect(chip(page, 'eins.txt')).toBeVisible();
+  await other.locator('#chatFile').setInputFiles(text('zwei.txt'));
+  for (const tab of [page, other]) for (const name of ['eins.txt', 'zwei.txt']) await expect(chip(tab, name)).toBeVisible();
+  await expect(chip(other, 'zwei.txt')).not.toHaveAttribute('data-pending', 'true');
+  await other.locator('#chatInput').fill('Beide Dateien');
+  await other.locator('#chatSend').click();
+  for (const tab of [page, other]) await expect(tab.locator('#chatAttachments .chat-attachment')).toHaveCount(0);
+  const messages = await (await request.get(`/api/bots/${bot.id}/messages`)).json();
+  expect(messages.find(message => message.text === 'Beide Dateien').attachments.map(file => file.name).sort()).toEqual(['eins.txt', 'zwei.txt']);
+});
+
 test('the keyboard stays with the files after one is removed, then in the message box', async ({ page }) => {
   await page.locator('#chatFile').setInputFiles([text('eins.txt'), text('zwei.txt')]);
   await expect(chip(page, 'zwei.txt')).not.toHaveAttribute('data-pending', 'true');

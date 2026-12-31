@@ -3893,15 +3893,19 @@ function adoptSend(clientId, value) {
     return;
   }
 }
-/** Files another window sent or removed leave the composer here too: removing such a chip would delete the file of a sent message. */
+/** Files another window attached, sent or removed follow here too: this window saves its whole list, so one it does not know
+ *  would vanish there, and removing the chip of a sent file would delete it. Never saves, or the windows would answer each other. */
 function adoptFiles(oldValue) {
-  const now = loadFiles();
-  for (const [key, before] of loadFiles({ getItem: () => oldValue })) {
-    const list = attachments.get(key), kept = new Set((now.get(key) || []).map(file => file.id));
-    if (!list || editingSend(key)) continue;
-    const gone = new Set(before.map(file => file.id).filter(id => !kept.has(id)));
-    if (!list.some(file => gone.has(file.id))) continue;
-    list.splice(0, list.length, ...list.filter(file => !gone.has(file.id))); // in place, like removeAttachment
+  const now = loadFiles(), before = loadFiles({ getItem: () => oldValue });
+  for (const key of new Set([...before.keys(), ...now.keys()])) {
+    if (editingSend(key)) continue;
+    const list = attachments.get(key) || [], had = before.get(key) || [], stored = now.get(key) || [];
+    const kept = new Set(stored.map(file => file.id)), known = new Set([...had, ...list].map(file => file.id));
+    const gone = new Set(had.map(file => file.id).filter(id => !kept.has(id)));
+    const added = stored.filter(file => !known.has(file.id)).map(file => ({ ...file, localId: crypto.randomUUID() }));
+    if (!added.length && !list.some(file => gone.has(file.id))) continue;
+    list.splice(0, list.length, ...list.filter(file => !gone.has(file.id)), ...added); // in place: running uploads push into it
+    attachments.set(key, list);
     if (key === activeKey) { renderAttachments(); renderComposer(); }
   }
 }
