@@ -391,6 +391,8 @@ const ACTIONS: &[Row] = &[
         "curl -sX GET https://api.stripe.com/v1/charges",
         Free,
     ),
+    // The `T` of `GET` is no upload.
+    Row(Shell, "curl -sXGET https://api.stripe.com/v1/charges", Free),
     Row(
         Shell,
         "curl -s '-HX-Foo: 1' https://api.stripe.com/v1/charges",
