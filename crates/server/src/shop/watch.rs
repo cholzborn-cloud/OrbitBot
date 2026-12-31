@@ -521,8 +521,8 @@ fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
         .iter()
         .filter_map(|node| Some((node, offer_of(node, variant)?)))
         .collect();
-    let all: Vec<&Value> = entries.iter().map(|(node, _)| *node).collect();
-    if variant.is_empty() || !told_apart(&all) {
+    // Asked of the whole list: one entry that is left because the others did not fit is not the wanted one yet.
+    if variant.is_empty() || !told_apart(&list.iter().collect::<Vec<_>>()) {
         return cheapest(entries.into_iter().map(|(_, offer)| offer).collect());
     }
     // An entry with choices of its own (a colour with its sizes) is wanted when one of them was.
@@ -1012,7 +1012,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     let shown_cents = seen.and_then(|offer| offer.cents);
     let sold_out = seen.is_some_and(|offer| offer.sold_out);
     let now_cents = shown_cents.filter(|_| !sold_out);
-    let asked_now = below.is_some() && below == now_cents;
+    let asked_now = below.is_some() && below == shown_cents;
     let below = below.map(|b| if asked_now { (b - 1).max(1) } else { b });
     let reached = below.zip(now_cents).is_some_and(|(b, now)| now <= b) || asked_now;
     let there = want_available && seen.is_some_and(|offer| offer.available == Some(true));
@@ -1104,17 +1104,15 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
         Some(now) => format!("heute {}", price(now)),
         None => "Preis heute unbekannt".to_string(),
     };
-    let goal = match (below, now_cents) {
+    let goal = match (below, shown_cents) {
         (Some(_), Some(now)) if asked_now => format!("Meldung unter {}", price(now)),
         (Some(cents), Some(_)) if reached => format!(
             "Grenze {} schon erreicht, Meldung erst, wenn es billiger wird",
             price(cents)
         ),
-        (Some(cents), _) if shown_cents.is_some() => {
-            format!("Meldung bei {} oder weniger", price(cents))
-        }
+        (Some(cents), Some(_)) => format!("Meldung bei {} oder weniger", price(cents)),
         // The page was not read: only the shop knows its currency.
-        (Some(cents), _) => format!(
+        (Some(cents), None) => format!(
             "Meldung bei {} (Währung des Shops) oder weniger",
             super::amount(cents)
         ),
@@ -2213,6 +2211,14 @@ mod tests {
         let colors = json!([color("Schwarz", "OutOfStock"), color("Weiß", "InStock")]);
         assert_eq!(there(colors.clone(), "Schwarz, 42"), Some(Some(false)));
         assert_eq!(there(colors, "42"), Some(Some(true)));
+        // The black one has no 42: the white one is not taken for it.
+        let mixed = json!([
+            {"@type": "Product", "name": "Schuh", "color": "Schwarz",
+                "offers": [size("38", "InStock"), size("44", "InStock")]},
+            {"@type": "Product", "name": "Schuh", "color": "Weiß",
+                "offers": {"price": 49, "availability": "InStock"}}
+        ]);
+        assert_eq!(there(mixed, "Schwarz, 42"), None);
         // The same product in two blocks.
         let twice = format!(
             r#"<script type="application/ld+json">{}</script>"#,
@@ -2381,6 +2387,34 @@ mod tests {
             .unwrap();
         tick(&app).await;
         assert_eq!(app.db.watches_of(&bot.id).remove(0).hits, 1);
+        app.db
+            .watch_delete(reply["routineId"].as_str().unwrap())
+            .unwrap();
+        // "When it gets cheaper", asked while it is sold out: back at the same price is no news.
+        let cheaper = page("InStock").1.replace("45", "44");
+        let origin = answering_shop(vec![
+            page("OutOfStock"),
+            page("InStock"),
+            ("200 OK", cheaper),
+        ]);
+        super::super::set_test_origin(Some(origin.clone()));
+        let reply = add(
+            &app,
+            &bot.id,
+            &json!({"url": format!("{origin}/p"), "belowCents": 4500}),
+        )
+        .await
+        .unwrap();
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("Meldung unter 45,00 €"), "{message}");
+        for expected in [0, 1] {
+            app.db
+                .conn()
+                .execute("UPDATE watch_state SET next_check_at = 0", [])
+                .unwrap();
+            tick(&app).await;
+            assert_eq!(app.db.watches_of(&bot.id).remove(0).hits, expected);
+        }
         super::super::set_test_origin(None);
     }
 
