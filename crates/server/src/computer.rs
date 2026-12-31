@@ -337,6 +337,11 @@ impl Computer {
         ));
     }
 
+    #[cfg(test)]
+    pub fn browsers(&self) -> &Browsers {
+        self.browsers.as_deref().expect("a Mac has browsers")
+    }
+
     /// The name in `GET /api/state`.
     pub fn name(&self) -> &'static str {
         match self.kind {
@@ -918,6 +923,14 @@ impl Computer {
     fn rest_browser(&self, bot_id: &str) {
         if let Some(browsers) = &self.browsers {
             browsers.run_ended(bot_id);
+        }
+    }
+
+    /// The page in the Orbi's browser waits for a code or a tap on the user's phone. Only a browser
+    /// straight on a Mac ends soon after the run and has to be told.
+    pub(crate) fn wait_for_user(&self, bot_id: &str) {
+        if let Some(browsers) = &self.browsers {
+            browsers.wait_for_user(bot_id);
         }
     }
 

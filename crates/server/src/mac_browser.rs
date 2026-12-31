@@ -13,9 +13,9 @@
 //! Orbi can neither read that (`kern.proc` in `seatbelt/denials.sb`) nor reach the port. Web pages are
 //! turned away: they send an `Origin`.
 //!
-//! Chrome starts with the first command and ends when nobody has used it for a while after the run,
-//! when the Orbi is stopped and with the server. One Chrome per Orbi; several `agent-browser` sessions
-//! share it.
+//! Chrome starts with the first command and ends when nobody has used it for a while after the run
+//! (longer when the page waits for a code), when the Orbi is stopped and with the server. One Chrome per
+//! Orbi; several `agent-browser` sessions share it.
 
 use crate::computer::{Jail, MacRoots};
 use crate::seatbelt;
@@ -51,8 +51,12 @@ const LOCKS: [&str; 3] = ["SingletonLock", "SingletonCookie", "SingletonSocket"]
 /// Without a run, an open browser waits this long for the next one: "log in there, I go on" keeps its
 /// page.
 const IDLE: Duration = Duration::from_secs(5 * 60);
-/// `agent-browser` stays in the background and ends itself after this time without a command.
-const DRIVER_IDLE_MS: &str = "600000";
+/// The same when a login waits for a code or a tap on the phone: the page and what it remembers only
+/// while it is open are gone with Chrome, and the code is worth nothing then.
+const CODE_WAIT: Duration = Duration::from_secs(30 * 60);
+/// `agent-browser` stays in the background and ends itself after this time without a command. Longer
+/// than `CODE_WAIT`: it holds the page.
+const DRIVER_IDLE_MS: &str = "2400000";
 /// The first start after an update takes long: macOS checks all of Chrome (17 s on a busy Mac).
 /// `agent-browser` waits 30 s for an answer.
 const START_LIMIT: Duration = Duration::from_secs(28);
@@ -239,6 +243,17 @@ impl Browsers {
     pub fn run_started(&self, bot: &str) {
         if let Some(door) = self.door(bot) {
             door.working.send_replace(true);
+            // After `working`, and `end_when_idle` reads them the other way round: otherwise it could
+            // see the short time without the run and end the page the Orbi comes back to.
+            door.patience.send_replace(door.idle);
+        }
+    }
+
+    /// The page waits for something only the user has. After this run the browser stays longer than
+    /// usual, until the next one starts.
+    pub fn wait_for_user(&self, bot: &str) {
+        if let Some(door) = self.door(bot) {
+            door.patience.send_replace(door.idle.max(CODE_WAIT));
         }
     }
 
@@ -318,6 +333,8 @@ struct Door {
     idle: Duration,
     /// A run of the Orbi goes on: its browser stays, also while it waits for the user.
     working: watch::Sender<bool>,
+    /// How long the browser stays without a run: `idle`, or longer after `wait_for_user`
+    patience: watch::Sender<Duration>,
     /// Held while Chrome starts, so two commands at once start one.
     browser: tokio::sync::Mutex<Option<Arc<Browser>>>,
     /// Chrome runs.
@@ -361,6 +378,7 @@ impl Door {
             find: browsers.find,
             idle: browsers.idle,
             working: watch::Sender::new(false),
+            patience: watch::Sender::new(browsers.idle),
             browser: Default::default(),
             open: AtomicBool::new(false),
             started: Mutex::default(),
@@ -690,8 +708,8 @@ impl Browser {
         }));
         let error = match tokio::time::timeout(START_LIMIT, first).await {
             Ok(Ok(_)) => {
-                let working = door.working.subscribe();
-                tokio::spawn(browser.clone().end_when_idle(working, door.idle));
+                let (working, patience) = (door.working.subscribe(), door.patience.subscribe());
+                tokio::spawn(browser.clone().end_when_idle(working, patience, door.idle));
                 return Ok(browser);
             }
             Ok(Err(e)) => e,
@@ -721,18 +739,25 @@ impl Browser {
         }
     }
 
-    /// Ends Chrome when the Orbi is not working and nobody used the browser for `idle`.
-    async fn end_when_idle(self: Arc<Self>, working: watch::Receiver<bool>, idle: Duration) {
+    /// Ends Chrome when the Orbi is not working and nobody used the browser for `patience`, which is
+    /// `idle` most of the time.
+    async fn end_when_idle(
+        self: Arc<Self>,
+        working: watch::Receiver<bool>,
+        patience: watch::Receiver<Duration>,
+        idle: Duration,
+    ) {
         let mut gone = self.gone.subscribe();
         let mut quiet_since = Instant::now();
         loop {
+            let patience = *patience.borrow(); // before `working`, see `run_started`
             // An error means the door is gone, and with it the Orbi's way to this browser.
             if *working.borrow() && working.has_changed().is_ok() {
                 quiet_since = Instant::now();
             }
             let used = lock(&self.clients).used;
             let since = used.map_or(quiet_since, |used| used.max(quiet_since));
-            if since.elapsed() >= idle {
+            if since.elapsed() >= patience {
                 return self.end().await;
             }
             let look = (idle / 10).max(Duration::from_millis(50));

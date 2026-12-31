@@ -427,7 +427,8 @@ Orbi's private folder.
 Straight on a Mac (`mac_browser.rs`, ADR 38) Chrome runs in a sandbox of its own and without a window, started by the
 server with the Orbi's first browser command. It opens no debugging port: the server holds its DevTools pipe and lets
 `agent-browser` in on the first of the Orbi's ports, only with a token from `run/browser.json`. Chrome ends five minutes after
-the last use when no run goes on, when the Orbi is stopped and with the server.
+the last use when no run goes on (30 minutes when a login waits for a code or a tap on the user's phone), when the Orbi is
+stopped and with the server.
 
 ## Plugins and custom MCP
 

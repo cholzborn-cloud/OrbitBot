@@ -103,6 +103,146 @@ fn only_the_question_for_the_version_is_answered_without_chrome() {
     );
 }
 
+/// Starts the plain program instead of a sandbox and has one free port for the browser.
+#[derive(Debug)]
+struct PlainJail {
+    programs: PathBuf,
+    port: u16,
+}
+
+impl PlainJail {
+    fn new(programs: &Path) -> PlainJail {
+        let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        PlainJail {
+            programs: programs.into(),
+            port: free.local_addr().unwrap().port(),
+        }
+    }
+}
+
+impl Jail for PlainJail {
+    fn command(
+        &self,
+        _: crate::computer::Profile<'_>,
+        _: Option<&str>,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> Result<std::process::Command, String> {
+        let mut command = std::process::Command::new(self.programs.join("bin").join(bin));
+        command.args(args).envs(env.iter().map(|(k, v)| (k, v)));
+        Ok(command)
+    }
+    fn prepare(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn read(&self, _: &str, _: &str, _: &str) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
+    }
+    fn stop(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn stop_all(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn end_oneshot(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn pause(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn browser_port(&self, _: &str) -> Result<u16, String> {
+        Ok(self.port)
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_a_code_outlives_the_quiet_time() {
+    let (to_chrome, mut said) = mpsc::unbounded_channel();
+    let browser = Arc::new(Browser {
+        bot: "ab".into(),
+        jail: Arc::new(PlainJail::new(Path::new("/unused"))),
+        to_chrome,
+        clients: Mutex::default(),
+        gone: watch::Sender::new(false),
+    });
+    let idle = Duration::from_millis(100);
+    let (working, patience) = (watch::Sender::new(false), watch::Sender::new(CODE_WAIT));
+    let quiet = browser
+        .clone()
+        .end_when_idle(working.subscribe(), patience.subscribe(), idle);
+    let quiet = tokio::spawn(quiet);
+    tokio::time::sleep(idle * 5).await;
+    assert!(said.try_recv().is_err(), "it ended while the code was due");
+    patience.send_replace(idle);
+    let last = tokio::time::timeout(Duration::from_secs(10), said.recv()).await;
+    assert!(last.unwrap().unwrap().contains("Browser.close"));
+    browser.gone.send_replace(true);
+    quiet.await.unwrap();
+}
+
+/// The whole way from the login to the browser, with a stand-in for `agent-browser` whose page wants a
+/// code.
+#[test]
+fn a_login_that_wants_a_code_keeps_its_page_until_the_next_run() {
+    use crate::browser_form::End;
+    use crate::vault::{Login, login_answer};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::runner::test_dir().canonicalize().unwrap();
+    let roots = MacRoots::open(&dir.join("d"), &dir.join("p"), &dir.join("t")).unwrap();
+    for folder in ["d/bots/ab/workspace", "p/bin"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let script = r#"#!/bin/sh
+asked=$(cat)
+case "$asked" in
+*'stringify(orbitForms.login()'*) r='{\"url\":\"https://schule.example/login\",\"password\":true,\"otp\":1,\"submit\":true}';;
+*) r='{\"ok\":true}';;
+esac
+steps=
+for _ in $(printf '%s' "$asked" | grep -o '\["[a-z]*",'); do steps="$steps,{\"success\":true,\"result\":{\"result\":\"$r\"}}"; done
+printf '[%s]' "${steps#,}"
+"#;
+    let driver = dir.join("p/bin").join(COMMAND);
+    std::fs::write(&driver, script).unwrap();
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let jail = PlainJail::new(&roots.programs);
+    let mut pc = crate::computer::Computer::parse("mac", "/unused".into(), dir.join("b"), 0)
+        .unwrap()
+        .with_mac(roots)
+        .with_jail(Arc::new(jail));
+    pc.set_browsers(IDLE, || Some(PathBuf::from("/")));
+    let app = crate::runner::test_app_on(dir.join("d"), pc.clone());
+    app.browser.store(true, Ordering::Relaxed);
+    let entry = json!({"url": "https://schule.example/login", "username": "benutzer-x9", "password": "pass-1234"});
+    app.vault
+        .save(&app.db, None, "schule", "login", &entry)
+        .unwrap();
+    let browsers = pc.browsers();
+    browsers.open("ab").unwrap();
+    browsers.run_started("ab");
+    let door = browsers.door("ab").unwrap();
+    assert_eq!(*door.patience.borrow(), IDLE);
+
+    let login = app.browser_login("ab", "schule", None, None).unwrap();
+    let Login::Done(answer) = login else {
+        panic!("the login gave no answer");
+    };
+    assert_eq!(answer["status"], "needs_code", "{answer}");
+    browsers.run_ended("ab");
+    assert_eq!(*door.patience.borrow(), CODE_WAIT);
+    browsers.run_started("ab");
+    assert_eq!(*door.patience.borrow(), IDLE);
+
+    // A tap on the phone is waited for like a code, a refused login is not.
+    app.keep_page_for_code("ab", &login_answer(&End::Refused, "schule", false));
+    assert_eq!(*door.patience.borrow(), IDLE);
+    app.keep_page_for_code("ab", &login_answer(&End::NeedsConfirm, "schule", false));
+    assert_eq!(*door.patience.borrow(), CODE_WAIT);
+    browsers.close("ab");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(target_os = "macos")]
 mod real {
     use super::*;
@@ -469,6 +609,24 @@ mod real {
         // The Orbi cannot lead its own way somewhere else either.
         assert!(!lab.sh(ME, &format!("echo x > {config}")).status.success());
         assert!(knock(&address, "").contains("101"));
+    }
+
+    #[test]
+    fn a_page_that_waits_for_a_code_is_still_there_in_the_next_run() {
+        let Some(lab) = Lab::new(Duration::from_secs(4)) else {
+            return;
+        };
+        lab.browse(&format!("open {}", lab.page));
+        lab.pc.wait_for_user(ME);
+        lab.pc.finish_run(ME, &lab.dir).unwrap();
+        std::thread::sleep(Duration::from_secs(8));
+        assert_eq!(lab.chromes(), 1);
+        lab.run(ME);
+        assert_eq!(lab.browse("get title"), "Lab");
+        // Only once: after this run the usual time counts again.
+        lab.pc.finish_run(ME, &lab.dir).unwrap();
+        std::thread::sleep(Duration::from_secs(8));
+        assert_eq!(lab.chromes(), 0);
     }
 
     #[test]
