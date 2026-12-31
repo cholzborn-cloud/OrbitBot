@@ -345,6 +345,36 @@ test('a sign-in deferred during setup moves the first Orbi to the program signed
   await expect.poll(() => writes.filter(w => w.path === '/api/bots/main' && w.method === 'PATCH' && w.data?.harness).length).toBe(1);
 });
 
+test('the look chosen in setup stays when a sign-in saves the default program', async ({ page }) => {
+  const { base, writes, settings } = await fixture(page);
+  settings.theme = 'dark';
+  const auth = { claude: { id: 'claude', state: 'login', canLogin: false }, codex: { id: 'codex', state: 'login', canLogin: true } };
+  await page.route(`${base}/api/harnesses/auth`, route => route.fulfill({ json: { harnesses: Object.values(auth) } }));
+  await page.route(`${base}/api/harnesses/claude/key`, route => {
+    auth.claude = { ...auth.claude, via: 'key', keySet: true };
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(base);
+  const dialog = page.locator('.ob'), html = page.locator('html');
+  await dialog.getByRole('button', { name: 'Los geht’s' }).click();
+  await dialog.locator('[name=person]').fill('Jana');
+  await dialog.getByText('Hell', { exact: true }).click();
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await dialog.locator('[type=submit]').click();
+  await dialog.locator('[name=orbiName]').fill('Nova');
+  await dialog.locator('[type=submit]').click();
+  const row = dialog.locator('[data-program-row="claude"]');
+  await row.locator('.pv-toggle').click();
+  await row.locator('[data-key-edit]').click();
+  await row.locator('input[type="password"]').fill(`sk-ant-${'k'.repeat(30)}`);
+  await row.getByRole('button', { name: 'Speichern' }).click();
+  await expect.poll(() => writes.some(w => w.path === '/api/settings' && w.data?.defaultHarness === 'claude')).toBe(true);
+  await expect(row.locator('.pv-note')).toBeVisible();
+  await expect(html).toHaveAttribute('data-theme', 'light');
+  await dialog.locator('.ob-cancel').click();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+});
+
 test('"Später fortsetzen" in the first setup says that setup continues at the next start, and it does', async ({ page }) => {
   const { base } = await fixture(page);
   await page.goto(base);

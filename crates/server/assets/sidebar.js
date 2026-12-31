@@ -17,7 +17,11 @@ import { titleWith, unreadLabel, unreadOf } from './core/unread.js';
 export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Strg '; // Strg + K / N / B off the Mac
 const HIDDEN_ROLES = new Set(['wake', 'event', 'group', 'checkin', 'status']);
 
-const last = new Map(), roles = new Map(), previews = new Map(), groupUnread = new Set(), needs = new Set(), asks = new Map(), loaded = new Set();
+const last = new Map(), roles = new Map(), previews = new Map(), groupUnread = new Set(), needs = new Map(), asks = new Map(), loaded = new Set();
+// Per chat key the number of the newest message the row shows. Numbers, not times: the lists are sorted by id, and an older
+// message that is sent again (its steps, an answered card) is not the news of the chat.
+const newest = new Map();
+const seen = (key, id) => newest.set(key, Math.max(newest.get(key) || 0, id || 0));
 const rows = new Map(), tiles = new Map(), headers = new Map();
 // Live events per chat key: a last-messages read that an event overtook is older than what the sidebar already knows.
 const touched = new Map();
@@ -49,12 +53,15 @@ const openCard = card => !!card && (
   card.kind === 'question' ? !card.next && card.picked == null && card.answer == null && !card.skipped && !card.confirmed
     : card.kind === 'handoff' ? card.picked == null
     : ['approval', 'batch'].includes(card.kind) ? card.status === 'pending' : card.kind === 'draft' ? card.status === 'draft' : false);
-/** Open approvals are counted by number: some (a purchase limit, an order) stay open after the user writes. */
-const approvalOpen = (botId, id, open) => {
-  const ids = asks.get(botId) || new Set();
+const keepOpen = (map, botId, id, open) => {
+  const ids = map.get(botId) || new Set();
   if (open) ids.add(id); else ids.delete(id);
-  if (ids.size) asks.set(botId, ids); else asks.delete(botId);
+  if (ids.size) map.set(botId, ids); else map.delete(botId);
 };
+/** Open approvals are counted by number: some (a purchase limit, an order) stay open after the user writes. */
+const approvalOpen = (botId, id, open) => keepOpen(asks, botId, id, open);
+/** Open questions, drafts and handoffs are counted by their message: another card says nothing about them. */
+const questionOpen = (botId, messageId, open) => keepOpen(needs, botId, messageId, open);
 const needsYou = botId => needs.has(botId) || asks.has(botId);
 
 const hand = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail, cancelable: true }));
@@ -650,11 +657,14 @@ async function loadLast(entry) {
     const visible = list.filter(message => !HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk && message.kind !== 'status_answer' && message.kind !== 'status_ask');
     const message = visible[visible.length - 1];
     if (!message) return;
-    if (!last.has(entry.key)) last.set(entry.key, time(message.at));
+    // Only an older line came again while the list was on its way (its steps): the list's newest message is the news.
+    const known = newest.get(entry.key), ahead = known != null && message.id > known;
+    seen(entry.key, message.id);
+    if (ahead || !last.has(entry.key)) last.set(entry.key, time(message.at));
     // A live event that came while the list was on its way is newer: what it set or cleared (role, group preview, open card mark) stays.
     const overtaken = (touched.get(entry.key) || 0) !== mark;
-    if (entry.type === 'bot' && !roles.has(entry.key)) roles.set(entry.key, message.role);
-    if (entry.type === 'group' && !overtaken && !previews.has(entry.key)) previews.set(entry.key, groupPreview(message));
+    if (entry.type === 'bot' && (ahead || !roles.has(entry.key))) roles.set(entry.key, message.role);
+    if (entry.type === 'group' && (ahead || !overtaken && !previews.has(entry.key))) previews.set(entry.key, groupPreview(message));
     if (entry.type === 'bot' && !overtaken) markOpenCards(entry.id, visible);
     schedule();
   } catch { loaded.delete(entry.key); }
@@ -663,13 +673,22 @@ async function loadLast(entry) {
 /** The open cards in a list the server sent, marked as onEvent marks them live: a line the Orbi wrote after its card changes
  *  nothing, a message of the user closes a question but not an approval. */
 function markOpenCards(botId, list) {
-  let waits = false;
+  const waits = new Set();
   for (const message of list) {
-    if (message.role === 'user') waits = false;
+    if (message.role === 'user') waits.clear();
     if (message.role !== 'bot' || !openCard(message.card)) continue;
-    if (message.card.approvalId != null) approvalOpen(botId, message.card.approvalId, true); else waits = true;
+    if (message.card.approvalId != null) approvalOpen(botId, message.card.approvalId, true); else waits.add(message.id);
   }
-  if (waits) needs.add(botId);
+  for (const id of waits) questionOpen(botId, id, true);
+}
+
+/** The server sends a line again with `cardAnswer` to take it away (a silent routine). When that line is what the row
+ *  shows, its preview, time and place go back to what the chat still holds. */
+function takenBack(type, id, message) {
+  const key = keyOf(type, id);
+  if (message.id !== newest.get(key)) return;
+  for (const map of [last, previews, roles, newest, loaded]) map.delete(key);
+  loadLast({ type, id, key });
 }
 
 // Figma 01_01: "Nova: Passt das so?"; The user's own messages show without a name.
@@ -685,17 +704,33 @@ function onEvent(value) {
     const message = value.message, key = keyOf('bot', message.botId);
     touch(key);
     if (message.role === 'bot') heard(message.botId, message);
-    if (!HIDDEN_ROLES.has(message.role) && !message.cardAnswer && !message.statusAsk) { last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now())); roles.set(key, message.role); }
-    if (message.role === 'bot' && openCard(message.card)) { needs.add(message.botId); done.delete(message.botId); }
-    else if ((message.role === 'user' && !message.statusAsk) || (message.card && !openCard(message.card))) needs.delete(message.botId);
+    if (message.cardAnswer) takenBack('bot', message.botId, message);
+    else if (!HIDDEN_ROLES.has(message.role) && !message.statusAsk) {
+      last.set(key, Math.max(last.get(key) || 0, time(message.at) || Date.now()));
+      if (message.id >= (newest.get(key) || 0)) roles.set(key, message.role); // an older handoff or routine line sent again
+      seen(key, message.id);
+    }
+    // An answer given on a card closes only that card, which the server sends again; a message the user writes closes all
+    // before it. The server sends it again once the Orbi has heard it: that closes no question asked since.
+    if (message.role === 'user' && !message.statusAsk && !message.cardAnswer) [...needs.get(message.botId) || []].filter(id => id < message.id).forEach(id => questionOpen(message.botId, id, false));
+    else if (message.role === 'bot' && message.card) {
+      const open = openCard(message.card);
+      if (message.card.approvalId != null) approvalOpen(message.botId, message.card.approvalId, open); else questionOpen(message.botId, message.id, open);
+      if (open) done.delete(message.botId);
+    }
     schedule();
   } else if (value.type === 'groupMessage' && value.message) {
     const message = value.message, key = keyOf('group', message.groupId);
     touch(key);
     if (message.sender != null) heard(message.sender, message);
-    if (message.kind !== 'status_answer' && message.kind !== 'status_ask') last.set(key, time(message.at) || Date.now());
-    if (message.kind !== 'status_answer' && message.kind !== 'status_ask') previews.set(key, groupPreview(message)); // a status answer is not the news of the chat
-    if (!isCurrent(key) && message.sender != null) groupUnread.add(message.groupId); // sender null is the user
+    if (message.cardAnswer) takenBack('group', message.groupId, message);
+    // A status answer is not the news of the chat. The same number again is the newest bubble, changed.
+    else if (message.kind !== 'status_answer' && message.kind !== 'status_ask' && message.id >= (newest.get(key) || 0)) {
+      last.set(key, time(message.at) || Date.now());
+      previews.set(key, groupPreview(message));
+      seen(key, message.id);
+    }
+    if (!isCurrent(key) && message.sender != null && !message.cardAnswer) groupUnread.add(message.groupId); // sender null is the user
     schedule();
   } else if (value.type === 'status' && value.botId) {
     const id = value.botId;
@@ -709,13 +744,13 @@ function onEvent(value) {
     touch(keyOf('bot', value.approval.botId));
     const open = value.approval.status === 'pending';
     approvalOpen(value.approval.botId, value.approval.id, open);
-    if (!open) needs.delete(value.approval.botId);
     schedule();
   } else if (value.type === 'messagesCleared') {
     const key = keyOf(value.chatType, value.chatId);
     touch(key);
     previews.delete(key);
-    if (value.chatType === 'bot') { needs.delete(value.chatId); asks.delete(value.chatId); } else groupUnread.delete(value.chatId);
+    newest.delete(key);
+    if (value.chatType === 'bot') { needs.delete(value.chatId); asks.delete(value.chatId); markOpenCards(value.chatId, value.kept || []); } else groupUnread.delete(value.chatId);
     schedule();
   }
 }
@@ -956,7 +991,7 @@ function init() {
   window.addEventListener('orbit:theme', schedule);
   // The stream was down or lagged: previews, open-card marks and working state may be stale.
   window.addEventListener('orbit:resync', () => {
-    loaded.clear(); needs.clear(); asks.clear(); whatWorking.clear(); running.clear(); landed.clear(); last.clear(); previews.clear(); roles.clear();
+    loaded.clear(); needs.clear(); asks.clear(); whatWorking.clear(); running.clear(); landed.clear(); last.clear(); previews.clear(); roles.clear(); newest.clear();
     const state = store.get();
     [...state.bots.map(bot => ({ type: 'bot', key: keyOf('bot', bot.id), id: bot.id })),
       ...state.groups.map(group => ({ type: 'group', key: keyOf('group', group.id), id: group.id }))].forEach(loadLast);

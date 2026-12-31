@@ -78,3 +78,125 @@ test('"Braucht dich" survives a reload when a line follows the open card', async
     await expect(dot, name).toHaveCount(open ? 1 : 0);
   }
 });
+
+// Live events fed in by hand: what the sidebar keeps of a chat depends on their order, which the real server cannot be told.
+async function stream(page) {
+  await page.addInitScript(() => { window.EventSource = class { constructor() { window.__stream = this; } close() {} }; });
+  // Two frames later the sidebar is painted: a mark that should stay is checked on the new picture, not on the old one.
+  return event => page.evaluate(event => {
+    window.__stream.onmessage({ data: JSON.stringify(event) });
+    return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  }, event);
+}
+
+test('"Braucht dich" stays while the question is open, whatever other cards arrive', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const [bot] = await (await request.get('/api/bots')).json();
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/messages` && url.searchParams.get('limit') === '12', route => route.fulfill(json([])));
+  const send = await stream(page);
+  await page.goto(`/#bot=${bot.id}`);
+  const dot = page.locator(`#sidebar [data-key="bot:${bot.id}"] [data-dot="needs-you"]`);
+  await expect(page.locator(`#sidebar [data-key="bot:${bot.id}"]`)).toHaveCount(1);
+  const message = (id, card, role = 'bot') => send({ type: 'message', message: { id, botId: bot.id, role, text: 'Zeile', card, attachments: [], reactions: [], createdAt: Date.now(), at: Date.now() } });
+  const question = picked => ({ kind: 'question', question: 'Passt das so?', options: ['Ja', 'Nein'], picked });
+  const approval = status => ({ kind: 'approval', approvalId: 78, status, text: 'Datei löschen' });
+  const decided = status => send({ type: 'approval', approval: { id: 78, botId: bot.id, status } });
+
+  await message(10, question(null));
+  await expect(dot).toHaveCount(1);
+  await message(11, { kind: 'line' });
+  await decided('allowed');
+  await expect(dot).toHaveCount(1);
+  await message(10, question(0));
+  await expect(dot).toHaveCount(0);
+
+  await message(12, question(null));
+  await message(13, question(null));
+  await message(12, question(0));
+  await expect(dot).toHaveCount(1);
+  await message(14, null, 'user');
+  await expect(dot).toHaveCount(0);
+
+  // The person's earlier message comes again once the Orbi has heard it: the question asked since stays open.
+  await message(16, question(null));
+  await message(14, null, 'user');
+  await expect(dot).toHaveCount(1);
+  await message(16, question(0));
+  await expect(dot).toHaveCount(0);
+
+  await message(17, approval('pending'));
+  await expect(dot).toHaveCount(1);
+  // "Chat leeren" keeps the open approval, and its mark with it.
+  await send({ type: 'messagesCleared', chatType: 'bot', chatId: bot.id, kept: [{ id: 17, botId: bot.id, role: 'bot', text: 'Zeile', card: approval('pending'), attachments: [], reactions: [], at: Date.now() }] });
+  await expect(dot).toHaveCount(1);
+  await message(17, approval('allowed'));
+  await expect(dot).toHaveCount(0);
+});
+
+test('an older handoff line sent again does not take the place of the answer in a direct row', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true } });
+  const [main] = await (await request.get('/api/bots')).json();
+  const helper = await (await request.post('/api/bots', { data: { name: 'Zeilenhelfer' } })).json();
+  try {
+    await page.route(url => url.pathname === `/api/bots/${helper.id}/messages` && url.searchParams.get('limit') === '12', route => route.fulfill(json([])));
+    const send = await stream(page);
+    await page.goto(`/#bot=${main.id}`);
+    const row = page.locator(`#sbList [data-key="bot:${helper.id}"]`);
+    await expect(row).toHaveCount(1);
+    const bot = { ...helper, preview: 'Das Paket ist da.', working: false, paused: false };
+    const message = (id, role) => send({ type: 'message', message: { id, botId: helper.id, role, text: 'Zeile', attachments: [], reactions: [], at: Date.now() }, bot });
+    await message(20, 'sent');
+    await expect(row).toContainText('Hat mit anderen Orbis gesprochen');
+    await message(21, 'bot');
+    await expect(row).toContainText('Das Paket ist da.');
+    await message(20, 'sent');
+    await expect(row).toContainText('Das Paket ist da.');
+  } finally { await request.delete(`/api/bots/${helper.id}`); }
+});
+
+test('a group row keeps its newest message: an older one sent again and a silent routine change nothing', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true, archived: {} } });
+  const [bot] = await (await request.get('/api/bots')).json();
+  const made = [];
+  for (const name of ['Leistengruppe', 'Nachbargruppe']) made.push(await (await request.post('/api/groups', { data: { name, members: [bot.id] } })).json());
+  const [group, other] = made;
+  try {
+    const at = minute => new Date(2030, 0, 1, 10, minute).getTime();
+    const line = (groupId, id, minute, text, more = {}) => ({ id, groupId, sender: bot.id, text, at: at(minute), createdAt: at(minute), attachments: [], reactions: [], ...more });
+    const lists = { [group.id]: [line(group.id, 1, 0, 'Alt')], [other.id]: [line(other.id, 2, 1, 'Nebenan')] };
+    await page.route(url => /^\/api\/groups\/[^/]+\/messages$/.test(url.pathname) && url.searchParams.get('limit') === '12', route => route.fulfill(json(lists[new URL(route.request().url()).pathname.split('/')[3]] || [])));
+    const send = await stream(page);
+    await page.goto(`/#bot=${bot.id}`);
+    const row = page.locator(`#sbList [data-key="group:${group.id}"]`);
+    const order = () => page.locator('#sbList [data-key^="group:"]').evaluateAll((rows, keys) => rows.map(row => row.dataset.key).filter(key => keys.includes(key)), made.map(item => `group:${item.id}`));
+    const first = [`group:${group.id}`, `group:${other.id}`], second = [...first].reverse();
+    await expect(row).toContainText('Alt');
+    await expect.poll(order).toEqual(second);
+    const push = message => send({ type: 'groupMessage', message });
+
+    // A routine line, then the same number again as hidden.
+    const routine = line(group.id, 3, 3, 'Schau nach dem Paket', { sender: null, routine: 'Paket' });
+    await push(routine);
+    await expect(row).toContainText('Schau nach dem Paket');
+    await expect.poll(order).toEqual(first);
+    await push({ ...routine, cardAnswer: true });
+    await expect(row).toContainText('Alt');
+    await expect(row).not.toContainText('Schau nach dem Paket');
+    await expect.poll(order).toEqual(second);
+
+    // A newer answer, then the older message again (its steps).
+    await push(line(group.id, 4, 2, 'Neue Antwort'));
+    await expect(row).toContainText('Neue Antwort');
+    await push(line(group.id, 1, 0, 'Alt', { steps: 14 }));
+    await push(line(group.id, 4, 2, 'Geänderte Antwort'));
+    await expect(row).toContainText('Geänderte Antwort');
+    await push(line(group.id, 1, 0, 'Alt', { steps: 14 }));
+    await page.waitForTimeout(300);
+    await expect(row).toContainText('Geänderte Antwort');
+    await expect.poll(order).toEqual(first);
+
+    await send({ type: 'messagesCleared', chatType: 'group', chatId: group.id });
+    await push(line(group.id, 1, 4, 'Nach dem Leeren'));
+    await expect(row).toContainText('Nach dem Leeren');
+  } finally { for (const item of made) await request.delete(`/api/groups/${item.id}`); }
+});

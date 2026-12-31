@@ -5,7 +5,7 @@
 // (GET /api/setup). "Warten" appears only if that is not finished yet.
 // Shown while the server reports setupDone: false (a brand-new installation). The Mac app's
 // native side is reached only through the allowlisted commands of ADR 7.
-import { api, applySettings, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
+import { api, applySettings, settings as shownSettings, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
 import { composing, esc, reducedMotion, germanError, loadingRing, loadingText, setBusy, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
@@ -1248,8 +1248,14 @@ function render() {
 function cancel() {
   if (ui.saving) return;
   if (S.step === 'done') return finish(S.botId);
+  finish(); // first: keepTheme must be gone before the stored look comes back
   if (S.theme) applySettings({ theme: store.get().appSettings?.theme || 'dark' });
-  finish();
+}
+
+/** Server settings that arrive during setup carry the stored look; the one chosen here stays until it is saved. Put off by
+ *  a microtask (before the next frame): applyAppSettings stores first and applies the server's look afterwards. */
+function keepTheme() {
+  queueMicrotask(() => { if (ui && S.step !== 'done' && S.theme && shownSettings().theme !== S.theme) applySettings({ theme: S.theme }); });
 }
 
 /** Provider dialogs have their own keyboard handling above the setup layer. */
@@ -1309,6 +1315,7 @@ function start({ repeat = false, bot } = {}) {
   document.body.classList.add('ob-open'); // the window bar (orbitbot.css)
   root.focus({ preventScroll: true });
   addEventListener('keydown', keyLock, true);
+  addEventListener('orbit:theme', keepTheme);
   save();
   render();
   if (!intro) ui.stage.static(); // already in place: no fly-in after the app's own window
@@ -1329,6 +1336,7 @@ function finish(botId) {
   ui.stage.destroy();
   ui = null;
   removeEventListener('keydown', keyLock, true);
+  removeEventListener('orbit:theme', keepTheme);
   root?.remove();
   document.body.classList.remove('ob-open');
   const app = document.querySelector('.app');

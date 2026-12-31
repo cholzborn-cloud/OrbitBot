@@ -1050,7 +1050,7 @@ user's words win. Changing them sends an `instructions` event.
   is dropped instead of failing, and so is the mark of a chat whose newest shown message (its
   `lastMessageAt`) is already newer; both are dropped before the limit of 200 is checked. A key or time of the wrong form (`bot:` without an id, an id over 100 characters, a negative time) is refused with `400`, even for a chat that exists. Clearing a chat's messages drops such an outgrown mark too, so the
   empty chat stays in the sidebar; a chat that is still archived when it is cleared stays archived. A
-  group's `lastMessageAt` leaves out its status questions and answers (`kind` `status_ask`, `status_answer`). `sidebar` is
+  group's `lastMessageAt` leaves out its status questions and answers (`kind` `status_ask`, `status_answer`) and the hidden line of a silent routine. `sidebar` is
   `{collapsed:boolean,width:260..440,panelWidth:300..520}`. `brain` is `null` (the default: no folder) or the path of the user's Brain folder on the Mac, absolute or starting with `~/`, 1..1024 characters, no `..` segment, no NUL or line break (else `400`); `null` disconnects the folder ([ADR 28](adr/0028-brain-folder.md)). Only pins in the request are
   checked (unknown chat: `404`); deleting an Orbi or group removes its pin and its archive mark and sends `settings`.
   `settings.name` (or `USER_NAME`, which has no default) is the name in `GET /api/state` and in every Orbi's prompts and messages; the prompt library's placeholders `{{USER}}`, `{{USER_AKK}}`, `{{USER_DAT}}` and `{{USER_GEN}}` are filled with it, and without a name Orbis say "der Nutzer". `me.name` is `""` until a name is set; a `PUT` with an empty name is `400`.
