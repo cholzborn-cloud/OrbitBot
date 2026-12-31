@@ -268,6 +268,13 @@ async fn begin_lesson(
             },
         );
     }
+    // A new message of the user can cut the run while the browser still opens: the request is
+    // dropped here, and nothing else would ever end the session.
+    let mut opening = Opening {
+        bot: bot_id.to_string(),
+        id: id.clone(),
+        armed: true,
+    };
     let opened = {
         let (app, bot_id, dir) = (app.clone(), bot_id.to_string(), dir.clone());
         tokio::task::spawn_blocking(move || {
@@ -280,7 +287,6 @@ async fn begin_lesson(
         .and_then(|result| result)
     };
     if let Err(why) = opened {
-        forget(bot_id, true);
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             format!(
@@ -292,10 +298,26 @@ async fn begin_lesson(
     // The rest runs on its own task: `botctl teach` is called from inside the Orbi's run, and the
     // pause ends that run with its `botctl`, which drops this request. A step after the pause
     // that hung on the request would never run: no card, no takeover, no screenshots.
+    opening.armed = false;
     let started = tokio::spawn(take_over(app.clone(), bot, id.clone(), stop, fixture));
     match started.await {
         Ok(true) => Ok(json!({ "ok": true, "recording": id })),
         _ => Err(ApiError::not_found("not_found", "Orbi not found")),
+    }
+}
+
+/// The session of a lesson whose browser is still opening. Dropped while armed, it goes again.
+struct Opening {
+    bot: String,
+    id: String,
+    armed: bool,
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if self.armed {
+            forget_recording(&self.bot, &self.id);
+        }
     }
 }
 
@@ -316,7 +338,7 @@ async fn take_over(
             .unwrap_or(false)
     };
     if !paused {
-        forget(&bot.id, true);
+        forget_recording(&bot.id, &id);
         return false;
     }
     // "Stopp" while the browser was opening: there is no lesson to pause for any more.
@@ -327,7 +349,8 @@ async fn take_over(
     app.start_takeover(&bot.id);
     app.check_groups_of(&bot.id);
     tokio::spawn(sampler(app.clone(), bot.id.clone(), stop));
-    tokio::spawn(wait_for_done(app, bot, id, fixture));
+    let wait = MAX_RUN + Duration::from_secs(60);
+    tokio::spawn(wait_for_done(app, bot, id, fixture, wait));
     true
 }
 
@@ -385,22 +408,33 @@ async fn sampler(app: Arc<App>, bot_id: String, stop: Arc<AtomicBool>) {
 }
 
 /// Waits on the handoff card. "Fertig", "Zurückgeben" or the end of the time all count as done;
-/// only "Gerade nicht" drops everything.
-async fn wait_for_done(app: Arc<App>, bot: crate::db::Bot, id: String, screen: bool) {
+/// "Gerade nicht" drops the recording, and so does the end of the time with no page seen.
+async fn wait_for_done(
+    app: Arc<App>,
+    bot: crate::db::Bot,
+    id: String,
+    screen: bool,
+    wait: Duration,
+) {
     let screen = screen || app.pc.has_live_screen();
+    let started = std::time::Instant::now();
     let answer = app
-        .handoff_cancelable(
-            &bot,
-            CARD_TEXT,
-            MAX_RUN + Duration::from_secs(60),
-            screen,
-            true,
-        )
+        .handoff_cancelable(&bot, CARD_TEXT, wait, screen, true)
         .await
         .ok()
         .flatten();
-    // Nobody answered and nothing was seen: there is nothing to learn from, so no turn.
-    let timed_out_empty = answer.is_none() && lock().get(&bot.id).is_none_or(|s| s.shots == 0);
+    // No answer also comes at once when "Zurückgeben" or "Fortsetzen" drop the waiter: only the
+    // end of the time means that nobody was there. An empty start page gives no address, so then
+    // there is nothing to learn from.
+    let timed_out_empty = answer.is_none()
+        && started.elapsed() >= wait
+        && lock()
+            .get(&bot.id)
+            .is_some_and(|s| s.id == id && s.urls.is_empty());
+    if timed_out_empty {
+        // Nobody tapped anything: the card must not read as answered by the user.
+        close_cards(&app, &bot.id);
+    }
     let declined = timed_out_empty || answer.as_deref().is_some_and(|text| text != "Erledigt");
     finish(&app, &bot.id, &id, declined);
 }
@@ -469,6 +503,10 @@ pub fn finish(app: &Arc<App>, bot_id: &str, recording: &str, declined: bool) {
     };
     let Some(session) = session else { return };
     session.stop.store(true, Ordering::Relaxed);
+    // Asked while the Orbi is still paused: the job the lesson cut off goes on.
+    if declined {
+        app.lesson_declined(bot_id);
+    }
     // The takeover ends first: ending it queues its own turn when the queue is busy, so the
     // teach turn must come after it.
     app.finish_takeover_quiet(bot_id);
@@ -487,6 +525,21 @@ pub fn finish(app: &Arc<App>, bot_id: &str, recording: &str, declined: bool) {
     {
         app.push_message(&message);
         app.enqueue(message);
+    }
+}
+
+/// `forget` with the files, only while `recording` is still the session of this Orbi.
+fn forget_recording(bot_id: &str, recording: &str) {
+    let session = {
+        let mut sessions = lock();
+        if sessions.get(bot_id).is_none_or(|s| s.id != recording) {
+            return;
+        }
+        sessions.remove(bot_id)
+    };
+    if let Some(session) = session {
+        session.stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&session.dir);
     }
 }
 
@@ -911,6 +964,251 @@ pub(crate) mod tests {
         assert!(card(), "the handoff card is posted");
         assert!(active(&bot.id));
         forget(&bot.id, true);
+    }
+
+    /// Opens only when the test says so; `open` fails with `fail`.
+    struct Slow {
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+        fail: bool,
+    }
+
+    impl Driver for Slow {
+        fn open(&self, _: &App, _: &str) -> Result<(), String> {
+            let _ = self.release.lock().unwrap().recv();
+            if self.fail {
+                Err("kein Browser".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn url(&self, _: &App, _: &str) -> Option<String> {
+            None
+        }
+        fn shot(&self, _: &App, _: &str) -> Option<Vec<u8>> {
+            Some(b"\x89PNGdaten".to_vec())
+        }
+    }
+
+    /// A new message of the user cuts the run while the browser still opens: the request is
+    /// dropped before the pause, and no session may stay behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_dropped_while_the_browser_opens_leaves_no_session() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let (release, waiting) = std::sync::mpsc::channel();
+        let opener: Arc<dyn Driver> = Arc::new(Slow {
+            release: Mutex::new(waiting),
+            fail: false,
+        });
+        let mut request = Box::pin(begin_lesson(&app, bot.clone(), "Rezept", opener, true));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(request.as_mut().poll(&mut cx).is_pending());
+        assert!(active(&bot.id));
+        drop(request);
+        assert!(!active(&bot.id));
+        release.send(()).unwrap();
+        assert!(!app.is_paused(&bot.id));
+        assert!(lesson_card(&app, &bot.id).is_none());
+        // The next lesson starts.
+        let opener: Arc<dyn Driver> = Arc::new(Fake {
+            calls: Mutex::new(0),
+        });
+        let begun = begin_lesson(&app, bot.clone(), "Rezept", opener, true).await;
+        assert!(begun.is_ok(), "{begun:?}");
+        forget(&bot.id, true);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_that_does_not_open_leaves_no_session() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+        let (release, waiting) = std::sync::mpsc::channel();
+        release.send(()).unwrap();
+        let opener: Arc<dyn Driver> = Arc::new(Slow {
+            release: Mutex::new(waiting),
+            fail: true,
+        });
+        let begun = begin_lesson(&app, bot.clone(), "Rezept", opener, true).await;
+        assert!(begun.is_err());
+        assert!(!active(&bot.id));
+    }
+
+    /// A lesson the Orbi asked for, its takeover on and its drain held back.
+    fn lesson(app: &Arc<App>) -> (crate::db::Bot, PathBuf) {
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let dir = begin(app, &bot.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(app.pause_for_takeover(&bot.id, true));
+        app.start_takeover(&bot.id);
+        (bot, dir)
+    }
+
+    fn lesson_card(app: &Arc<App>, bot: &str) -> Option<(i64, Value)> {
+        app.db
+            .messages_page(bot, None, 50, None)
+            .into_iter()
+            .find_map(|m| {
+                let card = m.card.filter(|card| card["question"] == CARD_TEXT)?;
+                Some((m.id, card))
+            })
+    }
+
+    /// The start page of a new window has no address: nobody was there, so no `[teach]` turn and
+    /// no "Erledigt" on the card. One seen page is enough for the turn.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_end_of_the_time_without_a_page_teaches_nothing() {
+        for seen in [false, true] {
+            let app = crate::runner::test_app();
+            let (bot, dir) = lesson(&app);
+            let (_release, waiting) = std::sync::mpsc::channel();
+            let blank = Slow {
+                release: Mutex::new(waiting),
+                fail: false,
+            };
+            let page = Fake {
+                calls: Mutex::new(0),
+            };
+            let driver: &dyn Driver = if seen { &page } else { &blank };
+            assert!(sample_once(&app, driver, &bot.id));
+            let wait = Duration::from_millis(20);
+            wait_for_done(app.clone(), bot.clone(), "rec1".into(), true, wait).await;
+            assert!(!active(&bot.id));
+            let queued = events(&app, &bot.id);
+            let picked = lesson_card(&app, &bot.id).unwrap().1["picked"].clone();
+            if seen {
+                assert_eq!(queued.len(), 1, "{queued:?}");
+                assert!(queued[0].starts_with("[teach] "));
+                assert_eq!(picked, 0);
+            } else {
+                assert!(queued.is_empty(), "{queued:?}");
+                assert!(!dir.exists());
+                assert_eq!(picked, -1);
+            }
+        }
+    }
+
+    /// "Zurückgeben" drops the waiter before the lesson is finished: no answer, but no timeout.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dropped_waiter_is_not_the_end_of_the_time() {
+        let app = crate::runner::test_app();
+        let (bot, _dir) = lesson(&app);
+        let waiting = tokio::spawn(wait_for_done(
+            app.clone(),
+            bot.clone(),
+            "rec1".into(),
+            true,
+            MAX_RUN,
+        ));
+        let card = loop {
+            if let Some((id, _)) = lesson_card(&app, &bot.id) {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        };
+        drop(app.take_handoff(card));
+        waiting.await.unwrap();
+        let queued = events(&app, &bot.id);
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert!(queued[0].starts_with("[teach] "));
+    }
+
+    /// "Gerade nicht" means the lesson, not the job it was asked in the middle of.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_declined_lesson_lets_the_job_go_on() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let job = app
+            .db
+            .add_message(
+                &bot.id,
+                "user",
+                "Hol die Rechnung",
+                None,
+                false,
+                Some("running"),
+            )
+            .unwrap();
+        app.take_for_test(job.clone());
+        begin(&app, &bot.id);
+        assert!(app.pause_for_takeover(&bot.id, true));
+        app.end_run_for_test(&bot.id);
+        finish(&app, &bot.id, "rec1", true);
+        let queued: Vec<_> = app
+            .db
+            .messages_page(&bot.id, None, 50, None)
+            .into_iter()
+            .filter(|m| m.role == "event")
+            .collect();
+        assert_eq!(queued.len(), 1);
+        assert!(
+            queued[0]
+                .text
+                .starts_with("Das Vormachen hat nicht stattgefunden")
+        );
+        assert_eq!(queued[0].card.as_ref().unwrap()["continues"], job.id);
+        assert!(!app.is_paused(&bot.id));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_declined_lesson_wakes_nothing_that_goes_on_or_was_stopped() {
+        // The turn waits in the queue again already.
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let job = app
+            .db
+            .add_message(&bot.id, "user", "Los", None, false, Some("queued"))
+            .unwrap();
+        app.take_for_test(job.clone());
+        begin(&app, &bot.id);
+        assert!(app.pause_for_takeover(&bot.id, true));
+        app.end_run_for_test(&bot.id);
+        app.enqueue(job);
+        finish(&app, &bot.id, "rec1", true);
+        assert!(events(&app, &bot.id).is_empty());
+        // Stopped: the lesson and the job are both over.
+        let job = app
+            .db
+            .add_message(&bot.id, "user", "Noch was", None, false, Some("running"))
+            .unwrap();
+        app.take_for_test(job);
+        begin(&app, &bot.id);
+        assert!(app.pause_for_takeover(&bot.id, true));
+        app.stop_then(&bot.id, || {});
+        finish(&app, &bot.id, "rec1", true);
+        assert!(events(&app, &bot.id).is_empty());
+    }
+
+    /// An older "Du bist dran" card that nobody answered stays open when a lesson ends.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_end_of_a_lesson_leaves_another_handoff_card_open() {
+        for way in ["done", "declined", "takeover"] {
+            let app = crate::runner::test_app();
+            let (bot, _dir) = lesson(&app);
+            let older = json!({"kind":"handoff","question":"Gib den Code ein","options":["Erledigt","Gerade nicht"]});
+            let older = app
+                .db
+                .add_message(&bot.id, "bot", "", Some(&older), false, None)
+                .unwrap()
+                .id;
+            let teach = post_card(&app, &bot.id);
+            if way != "takeover" {
+                // The answer on the card is saved before the lesson is finished.
+                let mut card = app.db.message(teach).unwrap().card.unwrap();
+                card["picked"] = json!(0);
+                app.db.set_card(teach, &card).unwrap();
+                finish(&app, &bot.id, "rec1", way == "declined");
+            } else {
+                app.finish_takeover(&bot.id);
+            }
+            let card = |id| app.db.message(id).unwrap().card.unwrap();
+            assert!(card(older)["picked"].is_null(), "{way}");
+            assert_eq!(card(teach)["picked"], 0, "{way}");
+        }
     }
 
     /// A sign-in in the address (`https://name:passwort@host/`) is login data: it never reaches

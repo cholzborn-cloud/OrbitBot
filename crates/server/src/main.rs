@@ -8880,7 +8880,7 @@ async fn user_brain_notes(
     let hits: Vec<Value> = hits
         .into_iter()
         .map(|mut hit| {
-            hit.text = brain::mask_and_clip(&hit.text, str::to_string);
+            hit.text = brain::mask_and_clip(&hit, words, str::to_string);
             hit.to_json()
         })
         .collect();
@@ -8946,7 +8946,7 @@ async fn orbi_brain_search(
     let hits: Vec<Value> = hits
         .into_iter()
         .map(|mut hit| {
-            hit.text = brain::mask_and_clip(&hit.text, |text| app.vault.mask(text));
+            hit.text = brain::mask_and_clip(&hit, &query, |text| app.vault.mask(text));
             hit.to_json()
         })
         .collect();
