@@ -157,7 +157,9 @@ function nameCategory(category = null, botId = null) {
         const name = layer.querySelector('[name="name"]').value.trim(), line = layer.querySelector('.dialog-error'), button = layer.querySelector('[type="submit"]');
         if (!name || button.disabled) return;
         line.textContent = '';
-        if (category && !categories().some(item => item.id === category.id)) { showFailure(line, t('Diese Kategorie gibt es nicht mehr. Sie wurde inzwischen gelöscht.', 'This category no longer exists. It was deleted in the meantime.')); return; }
+        const gone = () => category && !categories().some(item => item.id === category.id);
+        const goneText = t('Diese Kategorie gibt es nicht mehr. Sie wurde inzwischen gelöscht.', 'This category no longer exists. It was deleted in the meantime.');
+        if (gone()) { showFailure(line, goneText); return; }
         setBusy(button);
         // The new category and its Orbi are one change: refused, nothing is left behind.
         const failed = await changeSidebar(category ? state => ({ ...state, categories: state.categories.map(item => item.id === category.id ? { ...item, name } : item) }) : state => {
@@ -165,7 +167,8 @@ function nameCategory(category = null, botId = null) {
           return join ? join(next) : next;
         }, true);
         // Not saved: the window stays with the name in it, like the ones for an Orbi and a group.
-        if (failed) { setBusy(button, false); showFailure(line, germanError(failed)); } else ctl.close(true);
+        // The same when the save itself found out that another window had deleted the category.
+        if (failed || gone()) { setBusy(button, false); showFailure(line, failed ? germanError(failed) : goneText); } else ctl.close(true);
       });
     },
   });

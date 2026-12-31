@@ -182,6 +182,22 @@ test('renaming a category that another window deleted says so', async ({ page })
   expect(await names(page)).toEqual(['Arbeit']);
 });
 
+test('a category deleted while its new name is on the way says so too', async ({ page }) => {
+  await start(page, two());
+  await onSave(page, async route => {
+    await page.request.put('/api/settings', { data: { orbiCategories: two().slice(0, 1) } });
+    await route.fallback();
+  });
+  await header(page, 'Schule').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Umbenennen' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Kategorie umbenennen' });
+  await dialog.getByRole('textbox').fill('Uni');
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('gibt es nicht mehr');
+  await expect(dialog.getByRole('textbox')).toHaveValue('Uni');
+  expect(await names(page)).toEqual(['Arbeit']);
+});
+
 test('a heading keeps the keyboard focus while it moves up and down', async ({ page }) => {
   await start(page, two());
   await header(page, 'Schule').focus();
