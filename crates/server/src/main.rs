@@ -7563,19 +7563,26 @@ async fn app_card(
         Err(error) => return Err(internal(error).into_response()),
     };
     // A block of the database: one allowed card opens one call, once (also after a
-    // restart, and only one of two calls at once).
-    let since = db::now() - 60 * 60 * 1000;
+    // restart, and only one of two calls at once). The hour runs from the user's yes, which may
+    // come the next morning; a yes nobody used does not lie open for longer.
     let asked_at = db::now();
-    let decided = app.db.use_app_card(me, &this, since);
-    if !decided && app.db.app_card_open(me, &this, since) {
+    let decided = app
+        .db
+        .use_decided_app_card(me, &this, asked_at - 60 * 60 * 1000);
+    if !decided && app.db.app_card_open(me, &this) {
         return Err((
             StatusCode::ACCEPTED,
             Json(json!({ "status": "pending", "message": PENDING })),
         )
             .into_response());
     }
-    // Asked here, not only in the gate: an allowance of the mode leaves no card to use up.
-    if !decided && !app.mode_allows(me, &risk).await {
+    // Asked here, not only in the gate: an allowance of the mode leaves no card to use up. With the
+    // same content as there (`ACTION`), so that the reviewer looks once and not twice.
+    if !decided
+        && !app
+            .mode_allows_showing(me, &risk, &action.to_string())
+            .await
+    {
         // Replacing a skill keeps the reason `loeschen`; the card says "overwrite".
         let mut extra = json!({ (approval_review::ACTION): action });
         // The same sentence in both languages, after the Orbi's name.
@@ -12051,6 +12058,87 @@ mod tests {
         assert_eq!(open().len(), 1);
         assert!(ask("hunter2-eins").await);
         assert!(!ask("hunter2-eins").await, "once");
+    }
+
+    /// An Orbi switches the check-in through the bridge and waits a moment for the card. `None`:
+    /// the card is there and the call still waits.
+    async fn switch_checkin(app: &Arc<App>, me: &str) -> Option<Result<(), StatusCode>> {
+        let call = app_card(
+            app,
+            me,
+            approvals::RiskReason::Permanent,
+            "x",
+            "PUT",
+            "/checkin",
+            "/checkin",
+            br#"{"enabled":true}"#,
+        );
+        let done = tokio::time::timeout(Duration::from_millis(200), call).await;
+        Some(done.ok()?.map_err(|reply| reply.status()))
+    }
+
+    /// The user answers the next morning: the change goes through once, and the card asked again
+    /// meanwhile is the same one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_late_yes_to_a_change_in_the_app_counts_from_the_yes() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        app.db
+            .set_new_approval_mode(&bot.id, ApprovalMode::Ask)
+            .unwrap();
+        let hours_ago = |column: &str| {
+            let sql = format!("UPDATE approvals SET {column} = {column} - 2 * 3600000");
+            app.db.conn().execute(&sql, []).unwrap();
+        };
+        let open = || -> Vec<i64> {
+            let cards = app.db.pending_approvals(Some(&bot.id));
+            cards.iter().map(|card| card.id).collect()
+        };
+        assert_eq!(switch_checkin(&app, &bot.id).await, None);
+        let first = open();
+        assert_eq!(first.len(), 1);
+        hours_ago("created_at");
+        let again = switch_checkin(&app, &bot.id).await;
+        assert_eq!(again, Some(Err(StatusCode::ACCEPTED)));
+        assert_eq!(open(), first, "no second card");
+        app.decide(first[0], "allowed").unwrap();
+        assert_eq!(switch_checkin(&app, &bot.id).await, Some(Ok(())));
+        assert!(open().is_empty());
+        // Once, and a yes nobody used for an hour is over.
+        assert_eq!(switch_checkin(&app, &bot.id).await, None);
+        let second = open();
+        assert_eq!(second.len(), 1);
+        app.decide(second[0], "allowed").unwrap();
+        hours_ago("decided_at");
+        assert_eq!(switch_checkin(&app, &bot.id).await, None);
+        assert_eq!(open().len(), 1);
+    }
+
+    /// Asked twice, the reviewer could say no and then yes: no card, and the call failed with
+    /// `card_used` for the whole turn.
+    #[tokio::test(flavor = "current_thread")]
+    async fn auto_asks_the_reviewer_once_about_a_change_in_the_app() {
+        use approval_review::fake::{self, FakeReviewer};
+        for answer in [Some(r#"{"decision":"ask"}"#), None] {
+            let app = crate::runner::test_app();
+            let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+            app.db
+                .set_new_approval_mode(&bot.id, ApprovalMode::Auto)
+                .unwrap();
+            app.pretend_run(&bot.id);
+            let second = FakeReviewer::allow();
+            let next = second.clone();
+            let first = Arc::new(FakeReviewer {
+                answer: answer.map(String::from),
+                meanwhile: Some(Box::new(move |app: &App| fake::set(app, next.clone()))),
+                ..FakeReviewer::default()
+            });
+            fake::set(&app, first.clone());
+            assert_eq!(switch_checkin(&app, &bot.id).await, None, "{answer:?}");
+            assert_eq!((first.calls(), second.calls()), (1, 0), "{answer:?}");
+            assert_eq!(app.db.pending_approvals(Some(&bot.id)).len(), 1);
+        }
     }
 
     #[test]

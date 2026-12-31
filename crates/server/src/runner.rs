@@ -23,8 +23,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 #[path = "approval_cards.rs"]
 mod approval_cards;
 pub(crate) use approval_cards::acts_on_screen;
-pub use approval_cards::always_asks;
 pub(crate) use approval_cards::lifted;
+pub(crate) use approval_cards::rule_can_waive;
 #[path = "batch_flow.rs"]
 mod batch_flow;
 #[path = "card_target.rs"]
