@@ -28,7 +28,8 @@ carry everything along, and it can look up the rest at any time.
   an older `botctl`, only the second row counts.
 - **A message ends the summary at once**, and its turn starts only when the summary is over, so there are never two on one session.
   Cut off, the session stays as it was (*measured* with 2.1.347 at 15 moments, SIGTERM and SIGKILL). From 200,000 tokens on the turn
-  waits for it, 45 seconds at most: otherwise somebody who writes quickly ends up at the brake.
+  waits for it, 90 seconds at most: otherwise somebody who writes quickly ends up at the brake. A further message in that
+  time does not end it either: it comes after the summary, together with the one before it.
 - **It waits** for 15 seconds of quiet, after a cut 60, then 180. It never runs while the Orbi is paused, at a limit or signed
   out, or when less than 10 % of a limit is left. One at a time on a server, beside "Working at once", four minutes at most.
 - **What lasts goes into the Orbi's brain**, not into its context. The summary ends with a list "Merkzettel". The server puts each entry
@@ -41,7 +42,8 @@ carry everything along, and it can look up the rest at any time.
   every turn. It goes in whole again after every summary, also Claude Code's own, in another session, after a run that
   did not end well and when its text changed. Only for programs that tell of their summaries.
 - **"Vergiss das"**: `botctl history forget` takes messages and notes out of every search of every Orbi, and the session is summed
-  up again, with the order to leave them out. The server keeps them out of the notes; the summary itself is up to the model. The user still sees the message; clearing the chat deletes it.
+  up again, with the order to leave them out. In a group the message also leaves the history in the next prompts, and the notes
+  of every member about it go. The server keeps them out of the notes; the summary itself is up to the model. The user still sees the message; clearing the chat deletes it.
 
 ## Consequences
 

@@ -2216,6 +2216,11 @@ impl App {
             runs: Vec::new(),
         };
         let end = move || {
+            // The turn still waits for a summary (`after_compaction`): its own program has not begun, and
+            // the only one there is is the summary the newer message needs, too.
+            if gate.app.is_compacting(&gate.bot) {
+                return;
+            }
             if let Err(e) = gate.app.pc.pause_run(&gate.bot) {
                 warn!("runner", "Could not end the cut run of {}: {e}", gate.bot);
             }
@@ -3921,6 +3926,11 @@ impl App {
                     forget: false,
                 });
             }
+            // Before the wait for a summary: the user sees at once that the Orbi works, and can stop it.
+            if !self.is_quiet(&bot.id) {
+                let first = self.with_run(&bot.id, |run| run.status.clone());
+                self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": first, "groupId": group }));
+            }
             self.after_compaction(&bot.id, Some(abort_rx.clone())).await;
             self.init_bot_files(&bot);
             let user_base = self.start_user_file(&bot.id);
@@ -3953,10 +3963,6 @@ impl App {
                     prompt::about_user_changed(&self.user(), &path) + "\n"
                 })
                 .unwrap_or_default();
-            if !self.is_quiet(&bot.id) {
-                let first = self.with_run(&bot.id, |run| run.status.clone());
-                self.send(json!({ "type": "status", "botId": bot.id, "working": true, "status": first, "groupId": group }));
-            }
             // A change of the line that had to wait also comes when no new step does.
             let (ticking, ticked, turn) = (self.clone(), bot.id.clone(), msg.id);
             tokio::spawn(async move {

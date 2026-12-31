@@ -170,6 +170,32 @@ fn the_server_waits_for_the_end_and_a_deletion_ends_it() {
     assert!(app.is_idle());
 }
 
+/// How often the server ended a program on the Orbi's (Docker) computer, after a newer message cut
+/// its turn off once more.
+async fn ends_after_a_cut(app: &Arc<App>, bot: &str, dir: &std::path::Path) -> usize {
+    app.with_state(bot, |s| s.stopping = 1);
+    app.end_cut_run(bot);
+    for _ in 0..1000 {
+        if app.stopping(bot) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(app.stopping(bot), 0, "its queue goes on");
+    let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+    calls.lines().filter(|l| l.contains("run.pid")).count()
+}
+
+#[tokio::test]
+async fn a_message_that_cuts_off_a_waiting_turn_leaves_the_summary_alone() {
+    let (app, bot, dir) = crate::computer_rest::tests::app();
+    let claim = app.claim(&bot, &Mark::default()).unwrap();
+    assert_eq!(ends_after_a_cut(&app, &bot, &dir).await, 0);
+    drop(claim);
+    // Without a summary it is the program of the turn.
+    assert_eq!(ends_after_a_cut(&app, &bot, &dir).await, 1);
+}
+
 #[test]
 fn other_programs_are_left_to_themselves() {
     assert!(sums_up("claude"));
