@@ -379,7 +379,7 @@ fn a_places_card_carries_the_day_the_user_asked_about() {
     let a = server.primary()["id"].as_str().unwrap().to_string();
     server.write_control(
         "day.sh",
-        r#"d=$(mktemp -d); printf '{"type":"places","day":"2020-01-01","items":[{"name":"Tattva","address":"Schleißheimer Straße 283","lat":48.18,"lon":11.56,"opening_hours":"Mo-Su 12:00-22:00"}]}' > "$d/c.json"
+        r#"d=$(mktemp -d); printf '{"type":"places","day":"2020-01-01","seenAt":5,"items":[{"name":"Tattva","address":"Schleißheimer Straße 283","lat":48.18,"lon":11.56,"opening_hours":"Mo-Su 12:00-22:00"}]}' > "$d/c.json"
 for n in 1 2; do botctl show "$d/c.json" --text "Mein Tipp." 2>&1 && break; done"#,
     );
     let shown = |text: &str| {
@@ -389,7 +389,14 @@ for n in 1 2; do botctl show "$d/c.json" --text "Mein Tipp." 2>&1 && break; done
             server.messages(&a)[before..]
                 .iter()
                 .find(|m| m["card"]["type"] == "places")
-                .map(|m| m["card"]["day"].clone())
+                .map(|m| {
+                    // The server's time of the show, never the one the Orbi wrote.
+                    assert!(
+                        m["card"]["seenAt"].as_i64() > Some(1_700_000_000_000),
+                        "{m}"
+                    );
+                    m["card"]["day"].clone()
+                })
         })
     };
     let day = shown("job:relayscript:day:reply:morgen zu dritt essen");

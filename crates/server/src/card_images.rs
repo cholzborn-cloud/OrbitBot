@@ -37,7 +37,7 @@ const MAX_PICTURES: usize = 40;
 const PER_PLACE: usize = 5;
 const CANDIDATES: usize = 15;
 /// At most this many places of one show get the photos of their page.
-const MAX_PLACES: usize = 12;
+pub(crate) const MAX_PLACES: usize = 12;
 /// Further ones get one picture from the Orbi's own links, up to this many entries.
 const MAX_SHOWN: usize = 40;
 /// Pictures fetched at the same time, over all shows.
@@ -534,12 +534,24 @@ async fn fetch(source: Source) -> Option<(Vec<u8>, &'static str)> {
 
 /// Stores one picture as an attachment of `bot` and announces it; its id, or `None` when writing failed.
 async fn store(app: &AppState, bot: &str, bytes: Vec<u8>, media: &'static str) -> Option<String> {
+    let sha1 = crate::attachments::sha1_hex(&bytes);
+    let size = bytes.len() as i64;
+    // A card that is sent once more brings the same pictures; the file may be gone, the Orbi can
+    // delete it.
+    if let Some(old) = app.db.card_image_with(bot, &sha1) {
+        let file = app
+            .attachment_dir(bot)
+            .join(crate::attachments::stored_name(&old.id, &old.name));
+        let there = std::fs::symlink_metadata(file)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64);
+        if there {
+            return Some(old.id);
+        }
+    }
     let id = crate::short_id();
     let name = format!("karte-{id}.{}", extension(media));
     let dir = app.attachment_dir(bot);
     let write_id = crate::attachments::stored_name(&id, &name);
-    let sha1 = crate::attachments::sha1_hex(&bytes);
-    let size = bytes.len() as i64;
     tokio::task::spawn_blocking(move || {
         crate::attachments::ensure_dir(&dir)
             .and_then(|()| crate::attachments::write_new(&dir, &write_id, &bytes))
@@ -711,8 +723,38 @@ struct Shoot {
     name: String,
     point: Option<(f64, f64)>,
     hotel: bool,
-    /// The words of a hotel's town and quarter.
+    /// The words of a hotel's town and quarter; of a place its address.
     town: String,
+    /// Those of `pages` that an entry of another name gives as well.
+    shared: Vec<String>,
+}
+
+/// Whether the photos (and the facts) of a page belong to this entry. The page of a hotel has to be
+/// about it, and so has one that several places share, like an article on the ten best cafés.
+/// `asked` is the address as the card gives it, `url` where it led.
+fn page_counts(shoot: &Shoot, asked: &str, html: &str, url: &str) -> bool {
+    (!shoot.hotel && !shoot.shared.iter().any(|page| page == asked))
+        || crate::hotel_page::is_about(html, url, &shoot.name, &shoot.town)
+}
+
+/// Notes for every entry the pages that an entry of another name gives as well.
+fn mark_shared(shoots: &mut [Shoot]) {
+    let bare = |page: &str| page.split('#').next().unwrap_or("").to_string();
+    let mut named: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for shoot in shoots.iter() {
+        for page in &shoot.pages {
+            let names = named.entry(bare(page)).or_default();
+            names.insert(crate::place_details::plain(&shoot.name));
+        }
+    }
+    for shoot in shoots {
+        shoot.shared = shoot
+            .pages
+            .iter()
+            .filter(|page| named.get(&bare(page)).is_some_and(|names| names.len() > 1))
+            .cloned()
+            .collect();
+    }
 }
 
 /// What came of it: the pictures, and what the page of a hotel says about it.
@@ -818,20 +860,18 @@ async fn pictures(shoot: &Shoot, with_page: bool) -> Found {
     let mut read = shoot.hotel;
     while found.len() < room || read {
         if queue.is_empty() || (read && found.len() >= room) {
-            let photos = if let Some(url) = pages.next() {
-                let asked = page(url, MAX_PLACE_PAGE);
-                let Ok(Some((html, url))) = tokio::time::timeout_at(until, asked).await else {
+            let photos = if let Some(asked) = pages.next() {
+                let loading = page(asked, MAX_PLACE_PAGE);
+                let Ok(Some((html, url))) = tokio::time::timeout_at(until, loading).await else {
                     continue;
                 };
                 let html = String::from_utf8_lossy(&html).into_owned();
-                if shoot.hotel {
-                    // Without a site of its own the link may lead to a portal or the front page of a chain.
-                    if !crate::hotel_page::is_about(&html, &url, &shoot.name, &shoot.town) {
-                        continue;
-                    }
-                    if out.facts.is_empty() {
-                        out.facts = crate::hotel_page::facts(&html, &shoot.name, &shoot.town);
-                    }
+                // Without a site of its own the link may lead to a portal or the front page of a chain.
+                if !page_counts(shoot, asked, &html, &url) {
+                    continue;
+                }
+                if shoot.hotel && out.facts.is_empty() {
+                    out.facts = crate::hotel_page::facts(&html, &shoot.name, &shoot.town);
                 }
                 read = false;
                 page_photos(&html, &url, shoot.hotel)
@@ -892,11 +932,16 @@ async fn pictures(shoot: &Shoot, with_page: bool) -> Found {
 /// Gives every entry of the `places` and `hotels` cards its pictures: `image` is the first, `images`
 /// all of them when there are several. A hotel also gets what its page says (`hotel_page.rs`).
 async fn galleries(app: &AppState, bot: &str, body: &mut Value) {
-    let shoots: Vec<Shoot> = crate::place_details::entries(body)
+    let mut shoots: Vec<Shoot> = crate::place_details::entries(body)
         .into_iter()
         .enumerate()
         .map(|(i, entry)| {
-            let (hotel, town) = (entry.hotel.is_some(), entry.around());
+            let hotel = entry.hotel.is_some();
+            let town = if hotel {
+                entry.around()
+            } else {
+                entry.item["address"].as_str().unwrap_or("").to_string()
+            };
             let mut shoot = Shoot {
                 hotel,
                 town,
@@ -911,6 +956,7 @@ async fn galleries(app: &AppState, bot: &str, body: &mut Value) {
             shoot
         })
         .collect();
+    mark_shared(&mut shoots);
     let mut tasks = tokio::task::JoinSet::new();
     for (i, shoot) in shoots.into_iter().enumerate() {
         tasks.spawn(async move {
@@ -1400,6 +1446,75 @@ mod tests {
             placed >= 5 && seen >= 4,
             "{placed} with a point, {seen} with a picture"
         );
+    }
+
+    #[test]
+    fn a_page_that_several_places_share_counts_only_for_the_one_it_is_about() {
+        let one = |name: &str, page: &str| Shoot {
+            name: name.into(),
+            pages: vec![page.into()],
+            town: "Leopoldstraße 1, München".into(),
+            ..Shoot::default()
+        };
+        let article = "https://stadt.example/beste";
+        let anchor = "https://stadt.example/beste#rosa";
+        let mut shoots = [
+            one("Café Rosa", anchor),
+            one("Café Blau", article),
+            one("Café Grün", article),
+            one("Café Gelb", "https://gelb.example/"),
+        ];
+        mark_shared(&mut shoots);
+        assert_eq!(shoots[0].shared, [anchor]);
+        assert_eq!(shoots[1].shared, [article]);
+        assert!(shoots[3].shared.is_empty());
+        let list = "<title>Die 10 schönsten Cafés</title>";
+        let own = "<title>Café Blau | München</title>";
+        assert!(!page_counts(&shoots[1], article, list, article));
+        assert!(page_counts(&shoots[1], article, own, article));
+        // A page of its own needs no proof.
+        assert!(page_counts(
+            &shoots[3],
+            "https://gelb.example/",
+            list,
+            article
+        ));
+        // A chain's page named for one branch by two entries of the same name is not shared.
+        let mut chain = [one("Café Rosa", article), one("Café Rosa", article)];
+        mark_shared(&mut chain);
+        assert!(chain[0].shared.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_same_picture_of_a_card_is_stored_once() {
+        let app = crate::runner::test_app();
+        let bot = |name: &str| {
+            app.db
+                .create_bot(name, None, "claude", None, None, false)
+                .id
+        };
+        let (a, b) = (bot("A"), bot("B"));
+        let bytes = b"\xff\xd8\xff\xe0picture".to_vec();
+        // An upload of the user with the same bytes is never taken for a card.
+        let upload = app
+            .db
+            .add_attachment("u1", &a, "foto.jpg", "image/jpeg", bytes.len() as i64)
+            .unwrap();
+        app.db
+            .set_attachment_sha1(&upload.id, &crate::attachments::sha1_hex(&bytes));
+        let first = store(&app, &a, bytes.clone(), "image/jpeg").await.unwrap();
+        assert_ne!(first, upload.id);
+        let again = store(&app, &a, bytes.clone(), "image/jpeg").await;
+        assert_eq!(again.as_ref(), Some(&first));
+        let other = store(&app, &b, bytes.clone(), "image/jpeg").await;
+        assert_ne!(other.as_ref(), Some(&first));
+        let name = app.db.attachment(&first).unwrap().name;
+        let file = app
+            .attachment_dir(&a)
+            .join(crate::attachments::stored_name(&first, &name));
+        std::fs::remove_file(file).unwrap();
+        let anew = store(&app, &a, bytes, "image/jpeg").await.unwrap();
+        assert_ne!(anew, first);
     }
 
     #[test]
