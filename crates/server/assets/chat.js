@@ -466,6 +466,10 @@ function build() {
   $('#chatFeed').addEventListener('input', feedInput);
   for (const type of ['change', 'input', 'click', 'keydown']) $('#chatFeed').addEventListener(type, feedBatch);
   $('#chatFeed').addEventListener('toggle', feedBatch, true); // toggle does not bubble
+  // Safari gives a pressed button no focus and takes it from the message: the bar a tap brought would be gone before the finger lifts.
+  $('#chatFeed').addEventListener('mousedown', event => {
+    if (event.target.closest('.chat-hover') && matchMedia('(hover: none)').matches) event.preventDefault();
+  });
   $('#chatFeed').addEventListener('contextmenu', event => {
     const entry = event.target.closest('[data-message-id]'); if (!entry || event.target.closest('input, textarea')) return;
     event.preventDefault(); openMessageMenu(entry.dataset.messageId, { x: event.clientX, y: event.clientY });

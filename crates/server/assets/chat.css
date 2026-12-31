@@ -270,8 +270,8 @@
 .chat-reactions { display: flex; flex-wrap: wrap; gap: 4px; }
 /* The hover bar: three quiet icons beside the message, right of the Orbi's bubble and left of the user's,
    centred on it. It shows while the pointer is over the message (devices with a pointer), a keyboard focus is in it or
-   its popover is open (data-open, cleared after the popover gave the focus back); on touch the long press opens the
-   menu. Hidden it is only transparent, not invisible: Tab from the bubble blurs the bubble before the button takes the
+   its popover is open (data-open, cleared after the popover gave the focus back); on touch a tap on the message shows it
+   (chat.js keeps the focus there) and the long press opens the menu. Hidden it is only transparent, not invisible: Tab from the bubble blurs the bubble before the button takes the
    focus, and an invisible button could not take it (reduced motion leaves no transition delay to bridge that). The
    padding on the bubble's side bridges the gap, so the pointer can move over to it. A run narrower than the widest
    bubble (560 px) plus the bar (92 px), or an entry as wide as the run (a lone table), puts it on the bubble's top corner instead, with 32 px buttons for a finger,

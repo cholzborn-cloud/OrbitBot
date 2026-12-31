@@ -358,7 +358,6 @@ export async function reloadState({ quiet = false } = {}) {
 export async function selectChat(type, id) {
   const held = document.body.classList.contains('nav-open') && document.activeElement?.closest('.side');
   document.body.classList.remove('nav-open');
-  if (held) document.querySelector('#pill')?.focus({ preventScroll: true }); // the row goes with the navigation: the keyboard goes on in the chat
   let chat = type === 'group' ? groupById(id) : botById(id);
   if (!chat) { await reloadState().catch(() => {}); chat = type === 'group' ? groupById(id) : botById(id); }
   if (!chat) return false;
@@ -368,6 +367,7 @@ export async function selectChat(type, id) {
     store.set({ current: chat, currentType: type });
   }
   router.write(type, id);
+  if (held) document.querySelector('#pill')?.focus({ preventScroll: true }); // the row goes with the navigation: the keyboard goes on in the chat (now shown, also after the pair page)
   return true;
 }
 

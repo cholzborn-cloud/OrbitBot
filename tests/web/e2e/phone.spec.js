@@ -23,6 +23,8 @@ test('a tap on a message shows react, reply and more; a tap elsewhere hides them
   await expect(bar).toHaveCSS('opacity', '0');
   await entry.locator('.chat-bubble').tap();
   await expect(bar).toHaveCSS('opacity', '1');
+  // Safari would take the focus from the message on the press and hide the bar under the finger: the press must not move it.
+  expect(await bar.getByRole('button', { name: 'Mehr' }).evaluate(el => el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })))).toBe(false);
   await bar.getByRole('button', { name: 'Mehr' }).tap();
   await expect(page.locator('#chatMessageMenu').getByRole('menuitem', { name: 'Kopieren' })).toBeVisible();
   await page.keyboard.press('Escape');
