@@ -143,6 +143,7 @@ test('a card that arrives late never moves what the user reads', async ({ page, 
   await expect(page.locator('#chatColumn')).toContainText('danke dir');
   await expect(page.locator('#chatColumn')).toContainText('nicht angemeldet');
   await expect(page.locator('#chatColumn a.chat-card')).toHaveCount(0);
+  await expect(page.locator('#chatColumn .chat-live')).toHaveCount(0); // the line of the ended run is gone
   const before = await blocks(page);
   await expect(page.locator('#chatColumn a.chat-card', { hasText: 'Spaeter.pdf' })).toHaveCount(1, { timeout: 20000 });
   const after = await blocks(page);

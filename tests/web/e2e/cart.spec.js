@@ -101,7 +101,7 @@ test('the page of a product: the button becomes the steps, the cart opens over i
   await expect(own).toBeFocused();
   // In the cart now: from the top Tab gets past the button that lies hidden behind the steps.
   const reach = async target => { for (let n = 0; n < 12 && !await target.evaluate(element => element === document.activeElement); n++) await page.keyboard.press('Tab'); await expect(target).toBeFocused(); };
-  await reach(sheet.getByRole('button', { name: 'Mehr', exact: true }));
+  await reach(sheet.getByRole('button', { name: /^Mehr ·/ }));
   await reach(sheet.locator('[data-act="buy"]'));
   await sheet.getByRole('button', { name: 'Weniger' }).click();
   await sheet.getByRole('button', { name: /Entfernen/ }).click({ delay: 500 });
