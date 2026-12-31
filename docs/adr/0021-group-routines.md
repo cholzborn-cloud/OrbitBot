@@ -39,6 +39,7 @@ the user to write in the group each time.
 - Changed 2026-12-29 (before: one paused member with an unfinished turn blocked every routine of the group): members
   the user paused take no part in a routine's run and make up for nothing. The first of the others leads. Paused in the
   middle, a member leaves the run. When all are paused, the run is `skipped` and the history says why. What the user
-  asked a paused Orbi waits for it as before and holds up no routine. A check script looks on the computer of the
+  asked a paused Orbi waits for it as before and holds up no routine; so does the answer to its question card, also in a
+  routine's run. A check script looks on the computer of the
   routine's Orbi: while that one is paused, the run is `skipped`, too. A takeover, a payment and a usage limit are no
   pause of the user: that Orbi goes on by itself, so the run waits for it.

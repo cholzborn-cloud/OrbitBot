@@ -4578,11 +4578,7 @@ impl App {
                 // A stop of the group meanwhile also ends this turn.
                 let _no_stop_now = lock(&self.group_rounds);
                 let root = card["groupMessageId"].as_i64().unwrap_or_default();
-                let stopped = self.db.group_turns(root).iter().any(|t| {
-                    let card = t.card.as_ref();
-                    card.is_some_and(|c| c["stopped"] == true)
-                });
-                if !stopped {
+                if !self.stop_met(msg, root) {
                     self.group_turn_again(&id, &msg.text, card);
                 }
                 return RunEnd {

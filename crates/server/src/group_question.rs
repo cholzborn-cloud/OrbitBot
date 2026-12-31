@@ -3,6 +3,7 @@
 //! A tap answers inside the card and wakes only the asker, in the same discussion. The answer joins the
 //! row's text: the others read it with the history. A child module of `runner`.
 
+use super::group_run::flag;
 use super::{App, BotState, lock};
 use crate::chat::narration;
 use crate::db::{GroupMessage, Message, Report};
@@ -226,25 +227,54 @@ impl App {
 
     /// Who a message to nobody in particular goes to while question cards wait: the Orbis whose cards
     /// came after the user last wrote. Typing is an answer like a tap, so it wakes the askers only.
-    pub(super) fn typed_answer_goes_to(&self, group: &str, text: &str) -> Vec<String> {
+    /// With it: whether they all ask about one job (`one_job`).
+    pub(super) fn typed_answer_goes_to(&self, group: &str, text: &str) -> (Vec<String>, bool) {
         if crate::group::asks_everyone(text) || crate::group::wants_views(text) {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let said = self.db.group_dialogue(group, i64::MAX, 100);
         let last = said.iter().rfind(|m| super::group_run::is_users(m));
         let last = last.map_or(0, |m| m.id);
+        let mut cards = self.open_questions(group);
+        cards.retain(|m| {
+            let held = |id: &String| self.state().get(id).is_some_and(BotState::held);
+            m.id > last && !m.sender.as_ref().is_some_and(held) && !self.of_stopped_work(m)
+        });
         let mut askers: Vec<String> = Vec::new();
-        for id in self
-            .open_questions(group)
-            .into_iter()
-            .filter(|m| m.id > last)
-            .filter_map(|m| m.sender)
-        {
-            if !askers.contains(&id) && !self.state().get(&id).is_some_and(BotState::held) {
-                askers.push(id);
+        for id in cards.iter().filter_map(|m| m.sender.as_ref()) {
+            if !askers.contains(id) {
+                askers.push(id.clone());
             }
         }
-        askers
+        (askers, self.one_job(&cards))
+    }
+
+    /// These cards all ask about the same message to all, which one member may answer for the others.
+    fn one_job(&self, cards: &[GroupMessage]) -> bool {
+        let root = |m: &GroupMessage| m.card.as_ref()?["root"].as_i64();
+        let Some(job) = cards.first().and_then(root) else {
+            return false;
+        };
+        let text = self.db.group_message(job).map(|m| m.text);
+        cards.iter().all(|m| root(m) == Some(job))
+            && self.db.group_turns(job).iter().any(|t| flag(t, "all"))
+            && text.is_some_and(|text| {
+                !crate::group::asks_everyone(&text) && !crate::group::wants_views(&text)
+            })
+    }
+
+    /// The user stopped the work this card asks about: what they write next is no answer to it. An
+    /// answer tapped after the stop took the work up again, so a card of that turn counts.
+    fn of_stopped_work(&self, m: &GroupMessage) -> bool {
+        let root = m.card.as_ref().and_then(|c| c["root"].as_i64());
+        let turns = root.map(|root| self.db.group_turns(root));
+        let turns = turns.unwrap_or_default();
+        let asked_in = turns
+            .iter()
+            .rfind(|t| Some(t.bot_id.as_str()) == m.sender.as_deref() && t.id < m.id);
+        let taken_up =
+            asked_in.is_some_and(|t| crate::group::brings_answer(t) && !flag(t, "stopped"));
+        !taken_up && turns.iter().any(|t| flag(t, "stopped"))
     }
 
     /// The user's message `by` woke `team`: the open cards of these Orbis close, as in the direct chat.
@@ -280,6 +310,7 @@ impl App {
             .iter()
             .filter(|m| m.sender.as_deref() == Some(turn.bot_id.as_str()))
             .filter(|m| m.card.as_ref().is_some_and(|c| c["closedBy"] == root))
+            .filter(|m| !self.of_stopped_work(m))
             .map(|m| format!("„{}“{}", m.text, crate::group::choices(m)))
             .collect();
         (!closed.is_empty()).then(|| {
