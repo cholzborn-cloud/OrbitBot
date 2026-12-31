@@ -157,8 +157,9 @@ test('an older handoff line sent again does not take the place of the answer in 
 test('a group row keeps its newest message: an older one sent again and a silent routine change nothing', async ({ page, request }) => {
   await request.put('/api/settings', { data: { setupDone: true, archived: {} } });
   const [bot] = await (await request.get('/api/bots')).json();
+  const helper = await (await request.post('/api/bots', { data: { name: 'Leistenhilfe' } })).json(); // a group needs two
   const made = [];
-  for (const name of ['Leistengruppe', 'Nachbargruppe']) made.push(await (await request.post('/api/groups', { data: { name, members: [bot.id] } })).json());
+  for (const name of ['Leistengruppe', 'Nachbargruppe']) made.push(await (await request.post('/api/groups', { data: { name, members: [bot.id, helper.id] } })).json());
   const [group, other] = made;
   try {
     const at = minute => new Date(2030, 0, 1, 10, minute).getTime();
@@ -198,7 +199,7 @@ test('a group row keeps its newest message: an older one sent again and a silent
     await send({ type: 'messagesCleared', chatType: 'group', chatId: group.id });
     await push(line(group.id, 1, 4, 'Nach dem Leeren'));
     await expect(row).toContainText('Nach dem Leeren');
-  } finally { for (const item of made) await request.delete(`/api/groups/${item.id}`); }
+  } finally { for (const item of made) await request.delete(`/api/groups/${item.id}`); await request.delete(`/api/bots/${helper.id}`); }
 });
 
 // A mail draft and a file come without words of their own: the line under the group used to read "Orbi: " and nothing.

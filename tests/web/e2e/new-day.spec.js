@@ -13,7 +13,7 @@ test('the day above the messages and on the calendar card move on at midnight', 
   await page.addInitScript(() => { window.EventSource = class { close() {} }; });
   await page.route(url => url.pathname === `/api/bots/${bot.id}/messages` && !url.search, route => (route.request().method() === 'GET' ? route.fulfill({ json: [message] }) : route.continue()));
   await page.goto(`/#bot=${bot.id}`);
-  const above = page.locator('#chatColumn .chat-time').first(), heading = page.locator('#chatColumn .blk-cal .blk-who b');
+  const above = page.locator('#chatColumn .chat-time').first(), heading = page.locator('#chatColumn .blk-cal .blk-who > div > b');
   await expect(above).toHaveText('Heute');
   await expect(heading).toHaveText('Morgen');
   await page.clock.fastForward('02:00');
