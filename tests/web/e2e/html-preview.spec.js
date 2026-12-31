@@ -152,7 +152,9 @@ test('a form that would really be sent goes nowhere', async ({ page, context }) 
 test('a link to another site or file leaves the page as it is and says that something is missing', async ({ page }) => {
   const { dialog, frame } = await open(page, ['seite.html', `<!doctype html><button id="count" onclick="this.textContent++">0</button>
     <a id="out" href="http://localhost:${outside.address().port}/mehr">Mehr</a> <a id="near" href="kontakt.html">Kontakt</a> <a id="down" href="#unten">Runter</a>
-    <a id="own" href="kontakt.html" onclick="event.preventDefault();this.textContent='Selbst'">Eigen</a><div style="height:3000px"></div><p id="unten">Unten</p>`]);
+    <a id="own" href="kontakt.html" onclick="event.preventDefault();this.textContent='Selbst'">Eigen</a> <a id="route" href="/route">Weiter</a> <a id="broken" href="http://[">Kaputt</a>
+    <div style="height:3000px"></div><p id="unten">Unten</p>
+    <script>addEventListener('click',e=>{if(e.target.id==='route'&&!e.defaultPrevented){e.preventDefault();e.target.textContent='Geleitet'}})</script>`]);
   const missing = dialog.locator('[data-fp-missing]');
   await frame.locator('#count').click();
   await frame.locator('#count').click();
@@ -160,9 +162,11 @@ test('a link to another site or file leaves the page as it is and says that some
   await expect.poll(() => frame.locator('#unten').evaluate(() => scrollY)).toBeGreaterThan(0);
   await frame.locator('#own').click();
   await expect(frame.locator('#own')).toHaveText('Selbst');
+  await frame.locator('#route').click(); // the page's own listener on the window has its say first
+  await expect(frame.locator('#route')).toHaveText('Geleitet');
   await page.waitForTimeout(300);
   await expect(missing).toHaveText('');
-  for (const id of ['out', 'near', 'out', 'near']) {
+  for (const id of ['out', 'near', 'out', 'near', 'broken']) {
     await frame.locator(`#${id}`).click();
     await expect(missing).toContainText('Ein Teil fehlt');
   }

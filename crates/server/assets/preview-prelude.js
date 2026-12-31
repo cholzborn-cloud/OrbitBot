@@ -76,14 +76,16 @@
   addEventListener('keydown', event => { if (event.key === 'Escape' && event.isTrusted && !document.pointerLockElement) port1.postMessage('escape'); }, true);
   addEventListener('securitypolicyviolation', event => { if (/^(script|style|img|font|media|connect)-src/.test(event.effectiveDirective)) port1.postMessage('missing'); });
   // A link to anywhere else leads nowhere: the browser would show its own error page and the page would start again without what was
-  // done in it. So it stays, and the window says that something is missing. A link within the page and one the page handles itself go on.
-  addEventListener('click', event => {
-    const link = !event.defaultPrevented && event.target.closest?.('a[href], area[href]');
-    if (!link) return;
-    let to;
-    try { to = new URL(link.getAttribute('href'), location.href); } catch { return; }
-    if (!/^https?:$/.test(to.protocol) || to.href.split('#')[0] === location.href.split('#')[0]) return;
+  // done in it. So it stays, and the window says that something is missing. A link within the page and one the page handles itself go on:
+  // `hold` goes to the end of the line on every click, because a page that listens on its window too comes later than this script.
+  const hold = event => {
+    const link = event.composedPath().find(element => element.href && element.matches?.('a, area'));
+    if (!link || event.defaultPrevented || link.hasAttribute('download')) return;
+    const href = String(link.href.baseVal ?? link.href);
+    if (/^javascript:/i.test(href)) return;
+    try { if (new URL(href, document.baseURI).href.split('#')[0] === location.href.split('#')[0]) return; } catch {} // no address at all leads elsewhere too
     event.preventDefault();
     port1.postMessage('missing');
-  });
+  };
+  addEventListener('click', () => { removeEventListener('click', hold); addEventListener('click', hold); }, true);
 })();

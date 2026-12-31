@@ -197,9 +197,28 @@
 - When the disk is full, the nightly memory upkeep no longer asks the model again every ten minutes
 - When an Orbi's file list cannot be read, the tidying of old copies now leaves all of its files alone instead of deleting
   files of the chat
-- Forms in a web page an Orbi built now work in the preview, for example a to-do list or a booking form
-- A click on a link in the preview no longer leaves a white page; the preview says that links do not open there
 - The chat list shows the subject of a mail draft or the name of a file instead of the Orbi's job
+- On a phone, tapping a message now shows react, reply and more
+- On a phone, picking another chat closes the details panel, so you see the chat right away
+- The newest message stays in sight when the window gets smaller or you turn your phone
+- The look you pick during setup stays after a reload
+- The avatar color shown during setup is the one you get
+- Very long names no longer push an empty chat out of the window
+- On an iPhone or iPad the page no longer zooms in when you tap a field
+- Setup fits the narrowest phones, and wide initials stay inside the profile circle
+- In a narrow window the keyboard keeps its place when you close the sidebar or pick a chat
+- The Puffee figure now has its name in the Orbi editor too
+- Changing a routine: a quick look at "Once" no longer replaces a special schedule with "every day at 8"
+- A new or renamed category keeps the name you typed when the connection fails, and says when the category was deleted in
+  another window
+- The picture above a group chat updates right away when a member is deleted or gets a new look
+- The open list of all routines no longer shows routines of a deleted Orbi, a deleted group or an old name
+- The question before handing over the coordinator role now reads as a proper sentence
+- Settings stay where you scrolled to when you flip a switch, unfold a line or start a download
+- A settings hit in the search now takes you to the right place on the page
+- When you give an Orbi its own approval rule in one window, other open windows show it right away
+- A double click on the microphone in Settings > Dictation no longer ends the recording at once
+- Before you turn off Apple's speech recognition or delete a speech model, OrbitBot tells you what you can still dictate with
 
 ## [0.5.17] - 2026-12-30
 
