@@ -375,7 +375,8 @@ function pageTitle(page, failed = false) {
 function render() {
   if (!content) return;
   keepScroll();
-  if (pageError && pageError !== errorShown) scrollPositions.set(currentPage, 0); // the reason stands at the top
+  const failed = pageError && pageError !== errorShown;
+  if (failed) scrollPositions.set(currentPage, 0); // the reason stands at the top
   errorShown = pageError;
   drawnPage = '';
   paintProfile();
@@ -416,6 +417,8 @@ function render() {
   keep();
   restoreScroll();
   drawnPage = currentPage;
+  // WebKit (the Mac app) scrolls to the caret of a field that got its focus back, but only with the next frame: the reason wins.
+  if (failed) requestAnimationFrame(() => requestAnimationFrame(() => { if (errorShown && drawnPage === currentPage) scroller().scrollTop = 0; }));
 }
 
 /** A repaint keeps focus on the same control (switches, pills, buttons with data keys). */
