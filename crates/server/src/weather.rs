@@ -489,19 +489,37 @@ pub fn open_meteo_block(city: &str, body: &Value, days: usize) -> Option<Value> 
     Some(block)
 }
 
-/// The day a user asked about ("morgen", "übermorgen", "am Freitag", "tomorrow") as an index into
-/// the card's `days` (0 = today or no day named). Only used when the Orbi forgot `--day`.
-pub fn focus_from_request(request: &str, days: &[Value]) -> usize {
+/// The weekdays as users write them, Monday first, each with its name on a card. Of the short forms
+/// only those that are no other word ("so", "do", "mi").
+const WEEKDAY_NAMES: [(&[&str], &str); 7] = [
+    (&["montag", "monday"], "Mo."),
+    (&["dienstag", "tuesday"], "Di."),
+    (&["mittwoch", "wednesday"], "Mi."),
+    (&["donnerstag", "thursday"], "Do."),
+    (&["freitag", "friday", "fr"], "Fr."),
+    (&["samstag", "sonnabend", "saturday", "sa"], "Sa."),
+    (&["sonntag", "sunday"], "So."),
+];
+
+/// The request in lower case, as the day words are looked for.
+fn day_text(request: &str) -> String {
     // "Morgen-Überblick" is a name, not a day.
-    let lower = request.to_lowercase().replace("morgen-", " ");
-    let words: Vec<&str> = lower
+    request.to_lowercase().replace("morgen-", " ")
+}
+
+fn words_of(lower: &str) -> Vec<&str> {
+    lower
         .split(|c: char| !c.is_alphabetic())
         .filter(|w| !w.is_empty())
-        .collect();
+        .collect()
+}
+
+/// "heute" (0), "morgen" (1) or "übermorgen" (2); they win over a weekday.
+fn relative_day(lower: &str, words: &[&str]) -> Option<usize> {
     let has = |word: &str| words.contains(&word);
     // Today and another day ("Termine heute und morgen, das Wetter"): the card leads with today.
     if has("heute") || has("heut") || has("today") {
-        return 0;
+        return Some(0);
     }
     // "morgen" is the day word, unless it is the morning: "heute Morgen", "am Morgen", "Guten Morgen".
     let morgen_day = words.iter().enumerate().any(|(i, w)| {
@@ -524,45 +542,198 @@ pub fn focus_from_request(request: &str, days: &[Value]) -> usize {
                         | "fruehen"
                 ))
     });
-    let wanted = if has("übermorgen") || has("uebermorgen") || lower.contains("day after tomorrow")
-    {
+    if has("übermorgen") || has("uebermorgen") || lower.contains("day after tomorrow") {
         Some(2)
     } else if morgen_day || has("tomorrow") {
         Some(1)
     } else {
         None
-    };
-    // Of the short forms only those that are no other word ("so", "do", "mi").
-    let names: [(&[&str], &str); 7] = [
-        (&["montag", "monday"], "Mo."),
-        (&["dienstag", "tuesday"], "Di."),
-        (&["mittwoch", "wednesday"], "Mi."),
-        (&["donnerstag", "thursday"], "Do."),
-        (&["freitag", "friday", "fr"], "Fr."),
-        (&["samstag", "sonnabend", "saturday", "sa"], "Sa."),
-        (&["sonntag", "sunday"], "So."),
-    ];
-    let by_name = names
-        .iter()
-        .find(|(names, _)| words.iter().any(|w| names.contains(w)))
-        .and_then(|(_, short)| {
-            days.iter()
-                .enumerate()
-                .skip(1)
-                .find(|(_, d)| d["day"] == *short)
-                .map(|(i, _)| i)
-        });
-    wanted.or(by_name).filter(|i| *i < days.len()).unwrap_or(0)
+    }
 }
 
-/// The day a user asked about as a date, when it is one of the six after `today`; for a card without `days` of its own.
+fn month_of(word: &str) -> Option<u32> {
+    Some(match word {
+        "januar" | "jänner" | "january" | "jan" => 1,
+        "februar" | "february" | "feb" => 2,
+        "märz" | "maerz" | "march" | "mär" | "mar" => 3,
+        "april" | "apr" => 4,
+        "mai" | "may" => 5,
+        "juni" | "june" | "jun" => 6,
+        "juli" | "july" | "jul" => 7,
+        "august" | "aug" => 8,
+        "september" | "sep" | "sept" => 9,
+        "oktober" | "october" | "okt" | "oct" => 10,
+        "november" | "nov" => 11,
+        "dezember" | "december" | "dez" | "dec" => 12,
+        _ => return None,
+    })
+}
+
+/// "9", "9." or "9th" as a day of a month.
+fn day_number(word: &str) -> Option<u32> {
+    let word = word.trim_end_matches('.');
+    let digits = ["st", "nd", "rd", "th"]
+        .into_iter()
+        .find_map(|end| word.strip_suffix(end))
+        .unwrap_or(word);
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|day| (1..=31).contains(day))
+}
+
+/// The dates written out in a request as (day, month): "9. Januar", "January 9", "9.1.", "9.1.2027".
+/// The flag says that the month was named or the year given, so that the text surely means a date.
+fn written_dates(lower: &str) -> Vec<(u32, u32, bool)> {
+    let tokens: Vec<&str> = lower
+        // With its colon "19:30" stays one token and is no day.
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | ':')))
+        .map(|t| t.trim_matches(':'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if let Some(month) = month_of(token.trim_end_matches('.')) {
+            let before = match i.checked_sub(1).map(|j| tokens[j]) {
+                Some("of") => i.checked_sub(2).map(|j| tokens[j]),
+                other => other,
+            };
+            let o_clock = matches!(tokens.get(i + 2), Some(&("uhr" | "pm")));
+            let after = tokens.get(i + 1).copied().filter(|_| !o_clock);
+            let day = before
+                .and_then(day_number)
+                .or_else(|| after.and_then(day_number));
+            if let Some(day) = day {
+                // "Jan" is a first name too: "Samstag für 4, Jan kommt mit".
+                found.push((day, month, *token != "jan"));
+            }
+        } else {
+            // "9.1." or "9.1.2027": without the second dot "4.5" may be stars and "19.30" o'clock.
+            let numbers: Vec<&str> = token.splitn(3, '.').collect();
+            if let [day, month, year] = numbers[..]
+                && let (Ok(day), Ok(month)) = (day.parse::<u32>(), month.parse::<u32>())
+            {
+                let year = year.trim_end_matches('.');
+                let written = matches!(year.len(), 2 | 4) && year.parse::<u32>().is_ok();
+                if written || year.is_empty() {
+                    found.push((day, month, written));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What stands beside a named weekday. `None`: nothing special, the next such day is meant.
+/// `Some(Some(date))`: the date the words mean. `Some(None)`: a day that cannot be told.
+fn weekday_date(lower: &str, today: NaiveDate) -> Option<Option<NaiveDate>> {
+    let words = words_of(lower);
+    let named: Vec<usize> = (0..WEEKDAY_NAMES.len())
+        .filter(|&i| words.iter().any(|w| WEEKDAY_NAMES[i].0.contains(w)))
+        .collect();
+    let first = *named.first()?;
+    let dates = written_dates(lower);
+    // The weekday has to fit the date, else one of the two is a mistake.
+    let fitting = dates.iter().find_map(|&(day, month, _)| {
+        [today.year(), today.year() + 1]
+            .into_iter()
+            .filter_map(|year| NaiveDate::from_ymd_opt(year, month, day))
+            // Only the next such date: a mistake must not lead to a year in which the two fit.
+            .find(|date| *date >= today)
+            .filter(|date| named.contains(&(date.weekday().num_days_from_monday() as usize)))
+    });
+    if let Some(date) = fitting {
+        return Some(Some(date));
+    }
+    if dates.iter().any(|&(_, _, certain)| certain) {
+        return Some(None);
+    }
+    let is_weekday = |word: &str| WEEKDAY_NAMES.iter().any(|(names, _)| names.contains(&word));
+    let after_next =
+        |word: &str| word.starts_with("übernächst") || word.starts_with("uebernaechst");
+    let elsewhere = words.windows(2).any(|pair| {
+        let other = matches!(
+            pair[0],
+            "letzte"
+                | "letzten"
+                | "letzter"
+                | "vergangene"
+                | "vergangenen"
+                | "vergangener"
+                | "vorige"
+                | "vorigen"
+                | "voriger"
+                | "last"
+        );
+        (other && is_weekday(pair[1]))
+            || (after_next(pair[0]) && (pair[1] == "woche" || is_weekday(pair[1])))
+    });
+    let joined = format!(" {} ", words.join(" "));
+    // Digits are no words: "in 2 Wochen" reads "in wochen", "in 1 Woche" "in woche".
+    let later = [
+        " in einer woche ",
+        " in zwei wochen ",
+        " in drei wochen ",
+        " in woche ",
+        " in wochen ",
+        " in a week ",
+        " in two weeks ",
+        " in weeks ",
+    ]
+    .iter()
+    .any(|phrase| joined.contains(phrase));
+    if elsewhere || later {
+        return Some(None);
+    }
+    let next_week = words.windows(2).any(|pair| {
+        let next = ["nächst", "naechst", "kommend"]
+            .iter()
+            .any(|start| pair[0].starts_with(start));
+        (next && pair[1] == "woche") || (pair[0] == "next" && pair[1] == "week")
+    });
+    // The named day of the next calendar week.
+    next_week.then(|| {
+        let ahead = 7 - i64::from(today.weekday().num_days_from_monday()) + first as i64;
+        Some(today + Days::days(ahead))
+    })
+}
+
+/// The day a user asked about ("morgen", "übermorgen", "am Freitag", "tomorrow") as an index into
+/// the card's `days` (0 = `today` or no day named). Only used when the Orbi forgot `--day`.
+pub fn focus_from_request(request: &str, days: &[Value], today: NaiveDate) -> usize {
+    let lower = day_text(request);
+    let words = words_of(&lower);
+    let wanted = relative_day(&lower, &words).or_else(|| match weekday_date(&lower, today) {
+        Some(date) => date.and_then(|date| usize::try_from((date - today).num_days()).ok()),
+        None => WEEKDAY_NAMES
+            .iter()
+            .find(|(names, _)| words.iter().any(|w| names.contains(w)))
+            .and_then(|(_, short)| {
+                days.iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, d)| d["day"] == *short)
+                    .map(|(i, _)| i)
+            }),
+    });
+    wanted.filter(|i| *i < days.len()).unwrap_or(0)
+}
+
+/// The day a user asked about as a date after `today`, for a card without `days` of its own: one of
+/// the next six, or further ahead when the words say which ("Samstag, 9. Januar").
 pub fn day_from_request(request: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let lower = day_text(request);
+    if relative_day(&lower, &words_of(&lower)).is_none()
+        && let Some(date) = weekday_date(&lower, today)
+    {
+        return date.filter(|date| *date > today);
+    }
     let dates: Vec<NaiveDate> = today.iter_days().take(7).collect();
     let days: Vec<Value> = dates
         .iter()
         .map(|date| json!({ "day": weekday(&date.to_string()) }))
         .collect();
-    let asked = focus_from_request(request, &days);
+    let asked = focus_from_request(request, &days, today);
     dates.get(asked).filter(|_| asked > 0).copied()
 }
 
@@ -577,7 +748,8 @@ mod tests {
             .iter()
             .map(|d| json!({"day": d}))
             .collect();
-        let focus = |text: &str| focus_from_request(text, &days);
+        let today = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+        let focus = |text: &str| focus_from_request(text, &days, today);
         assert_eq!(focus("Wie wird morgen das Wetter?"), 1);
         assert_eq!(focus("Und übermorgen?"), 2);
         assert_eq!(focus("Wetter am Samstag in Berlin"), 3);
@@ -595,6 +767,8 @@ mod tests {
         // A morning overview led with tomorrow (2026-12-25).
         assert_eq!(focus("Morgen-Überblick: Aufgaben, das Wetter in Köln"), 0);
         assert_eq!(focus("Termine heute (und morgen kurz), das Wetter"), 0);
+        // The named date is past the card: not the Saturday before it.
+        assert_eq!(focus("Wetter am Samstag, 9. Januar"), 0);
     }
 
     #[test]
@@ -610,6 +784,40 @@ mod tests {
         assert_eq!(day("morgen Mittag Pizza"), Some("2026-12-30".into()));
         assert_eq!(day("hab hunger pizza in schwabing jetz"), None);
         assert_eq!(day("am Dienstag"), None, "today itself is now");
+        let date = |text: &str| Some(text.to_string());
+        for text in [
+            "Tisch am Samstag, 9. Januar um 19 Uhr",
+            "Samstag 9.1. 19 Uhr",
+            "Samstag, 9.1.2027, 19 Uhr",
+            "Samstag, den 09.01.27.",
+            "a table on Saturday, January 9th",
+        ] {
+            assert_eq!(day(text), date("2027-01-09"), "{text}");
+        }
+        assert_eq!(day("Samstag, 2. Januar"), saturday);
+        assert_eq!(day("nächste Woche Freitag"), date("2027-01-08"));
+        assert_eq!(day("nächste Woche Montag"), date("2027-01-04"));
+        assert_eq!(day("Freitag in einer Woche"), None);
+        assert_eq!(day("Freitag in 1 Woche"), None);
+        assert_eq!(day("a table on friday in 2 weeks"), None);
+        assert_eq!(day("letzten Samstag"), None);
+        assert_eq!(day("vorigen Samstag"), None);
+        assert_eq!(day("Sonntag, 9.1.2027"), None, "the two do not fit");
+        assert_eq!(day("Sonntag, 9. Januar"), None, "the two do not fit");
+        // "Jan" is a guest here, and the number the time or how many come.
+        for text in [
+            "Samstag mit Jan 19 Uhr",
+            "Samstag mit Jan 16 Uhr",
+            "Samstag mit Jan, 16:30",
+            "Samstag für 4, Jan kommt mit",
+        ] {
+            assert_eq!(day(text), saturday, "{text}");
+        }
+        assert_eq!(day("Saturday, Jan 9"), date("2027-01-09"));
+        // 9 January is a Sunday in 2028.
+        let later = NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert_eq!(day_from_request("Sonntag, 9. Januar", later), None);
+        assert_eq!(day("Samstag 19.30 Uhr, ab 4.5 Sterne"), saturday);
     }
 
     fn bright_fixture() -> (Value, Value) {

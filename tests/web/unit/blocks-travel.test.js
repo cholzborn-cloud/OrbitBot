@@ -43,6 +43,24 @@ describe('a table', () => {
     expect(under('time')).toEqual([`${on('time').offsetLeft}px`, `${on('time').offsetWidth}px`]);
     expect(root.textContent).not.toMatch(/Bezahlt wird/);
   });
+
+  it('a holiday is closed or has its own hours, as on the card', () => {
+    const open = (opening_hours, countrycode = 'DE') => {
+      askTable({ name: 'X', countrycode, opening_hours }, spec => ask(spec, document.body, 'x'), new Date(2026, 11, 31, 12), new Date(2027, 0, 1));
+      return document.querySelector('.modal.open:not([inert]) .blk-ask');
+    };
+    const close = () => { document.querySelector('.modal.open:not([inert]) [data-close]').click(); };
+    const chosen = root => root.querySelector('[data-day][aria-checked="true"]').dataset.day;
+    let root = open('Mo-Su 10:00-23:00; PH off');
+    expect([root.querySelector('[data-day="1"]').disabled, chosen(root)]).toEqual([true, '0']);
+    close();
+    root = open('Mo-Su 10:00-23:00; PH 12:00-14:00');
+    expect(chosen(root)).toBe('1');
+    expect([...root.querySelectorAll('[data-time]')].map(b => Number(b.dataset.time))).toEqual([720, 750, 780]);
+    close();
+    root = open('Mo-Su 10:00-23:00; PH off', 'AT'); // Austria's holidays are not known here
+    expect([root.querySelector('[data-day="1"]').disabled, chosen(root)]).toEqual([false, '1']);
+  });
 });
 
 describe('a place that is closed for good', () => {
@@ -52,6 +70,18 @@ describe('a place that is closed for good', () => {
     const shut = open(place('Zu', 'Mo-Su off'));
     expect(shut.querySelector('.blk-week').textContent).toContain('Geschlossen');
     expect(shut.querySelector('[data-act="table"]')).toBeNull();
+  });
+
+  it('offers no table either when all the days ahead are closed by date', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2027, 0, 2, 12));
+    try {
+      const item = { name: 'Winterpause', address: 'Seeweg 1', kind: 'Café', table: true, opening_hours: 'Mo-Su 10:00-23:00; Jan 1-31 off' };
+      mount(block('places', { items: [item] })).querySelector('[data-open="0"]').click();
+      const page = document.querySelector('.modal.open');
+      expect(page.querySelector('.blk-week')).not.toBeNull();
+      expect(page.querySelector('[data-act="table"]')).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 });
 

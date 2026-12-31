@@ -204,9 +204,10 @@ async fn show_cards(app: AppState, me: String, mut v: Value) -> Res {
     // The Orbi forgot `--day`: the day the user asked for still leads the weather card.
     if let Some(request) = app.current_request(&me) {
         for card in list.iter_mut().filter(|c| c["type"] == "weather") {
-            let asked = card["days"]
-                .as_array()
-                .map_or(0, |days| crate::weather::focus_from_request(&request, days));
+            let today = chrono::Local::now().date_naive();
+            let asked = card["days"].as_array().map_or(0, |days| {
+                crate::weather::focus_from_request(&request, days, today)
+            });
             // An explicit `focus: 0` (today) stays: only a missing focus is filled in.
             if card.get("focus").is_none_or(Value::is_null) && asked > 0 {
                 card["focus"] = json!(asked);

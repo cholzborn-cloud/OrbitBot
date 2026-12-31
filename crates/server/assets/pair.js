@@ -5,6 +5,7 @@ import { $, errorBand, esc, loadingLine } from './core/ui.js';
 import { api, botById, onServerEvent, router, selectChat, store, readCurrent } from './core/app.js';
 import { lang, t } from './core/i18n.js';
 import { mountAll } from './core/orbi.js';
+import { onNewDay } from './core/plan-time.js';
 import { orbOf } from './orbis.js';
 import { colorOf, fileCardHtml, previewFiles, wireFileCards } from './chat.js';
 import { pairHtml, parsePairHash } from './pair-items.js';
@@ -125,7 +126,9 @@ export function initPair() {
     sync();
   });
   window.addEventListener('orbit:route', sync);
-  window.addEventListener('orbit:resync', () => { if (shown) { const [a, b] = shown.split(','); load(a, b, { keepScroll: true }); } });
+  const reload = () => { if (shown) { const [a, b] = shown.split(','); load(a, b, { keepScroll: true }); } };
+  window.addEventListener('orbit:resync', reload);
+  onNewDay(reload); // "Heute" above the messages
   onServerEvent(live);
   // Escape closes the page, unless it closes a menu, a dialog, the settings or the search first. Only open layers count: the
   // settings window stays in the page with role="dialog" once it was opened, and this listener runs before its own.

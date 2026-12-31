@@ -10,7 +10,7 @@ import { fare } from './blocks-flights.js';
 import { drawMaps as drawStills, mapBox, pinsOf } from './map-view.js';
 import { openMapWindow, warmWindow } from './map-window.js';
 import { loadMapApps, mapsButton, telLink, wireMaps } from './map-apps.js';
-import { clock, openNow, openOn, weekHours, weekRows } from './opening-hours.js';
+import { clock, openNow, openOn, timesOn, weekHours, weekRows } from './opening-hours.js';
 import { logoHtml, byName, byDomain } from './brand-logos.js';
 import { MARKS } from './brand-marks.js';
 
@@ -180,7 +180,7 @@ function placeHtml(p, card) {
     + fact('globe', t('Webseite', 'Website'), url ? link(url, bare(url)) : '')
     + fact(placeIcon(p) === 'cup' ? 'cup' : 'star', t('Küche', 'Cuisine'), p.cuisine ? `<span>${esc(p.cuisine)}</span>` : '');
   return `${gallery(p)}<div class="mw-text"><h3 class="mw-name">${esc(p.name)}</h3>${line.length ? `<div class="blk-dialog__line">${line.join(DOT)}</div>` : ''}${state ? `<div class="blk-dialog__line">${stateHtml(state)}</div>` : ''}${p.about ? `<p class="blk-about">${esc(p.about)}</p>` : ''}${features ? `<ul class="blk-chips">${features}</ul>` : ''}${facts ? `<div class="blk-facts">${facts}</div>` : ''}</div>
-    <div class="mw-foot">${mapsButton()}${p.table && !week?.every(day => !day.length) ? `<button type="button" class="btn" data-act="table">${t('Tisch reservieren', 'Reserve a table')}</button>` : ''}</div>`;
+    <div class="mw-foot">${mapsButton()}${p.table && tableDays(p, new Date()).some(day => day.slots.length) ? `<button type="button" class="btn" data-act="table">${t('Tisch reservieren', 'Reserve a table')}</button>` : ''}</div>`;
 }
 /**
  * The large map of a card, with the page of entry `first` open or (null) with all entries. `html(entry)` is its page, `act` the
@@ -209,13 +209,19 @@ function placesAct({ card, d, page, ask, host }) {
 const DAYS_AHEAD = 14;
 const longDay = date => date.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { weekday: 'short', day: 'numeric', month: 'short' });
 /** The half hours a place takes guests on a day (minutes), from its opening hours; without them from 11 to 22. */
-function slotsOf(week, date, now) {
-  const spans = week ? week[(date.getDay() + 6) % 7] : [[660, 1350]], from = date.toDateString() === now.toDateString() ? now.getHours() * 60 + now.getMinutes() + 30 : 0;
+function slotsOf(p, week, date, now) {
+  const at = { year: date.getFullYear(), month: date.getMonth() + 1, date: date.getDate(), day: (date.getDay() + 6) % 7 };
+  // A holiday or a date of the source counts; where it cannot be said, the times of the week stay.
+  const spans = week ? timesOn(week, p.countrycode, at, p.opening_hours) ?? week[at.day] : [[660, 1350]], from = date.toDateString() === now.toDateString() ? now.getHours() * 60 + now.getMinutes() + 30 : 0;
   return [...new Set(spans.flatMap(([a, b]) => { const list = []; for (let m = Math.ceil(a / 30) * 30; m <= Math.min(b, 1440) - 60; m += 30) if (m >= from) list.push(m); return list; }))].sort((a, b) => a - b);
 }
+/** The days a table can be asked for, from today, each with its times (none: closed). */
+function tableDays(p, now) {
+  const week = weekHours(p.opening_hours);
+  return Array.from({ length: DAYS_AHEAD }, (_, i) => { const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i); return { date, slots: slotsOf(p, week, date, now) }; });
+}
 export function askTable(p, ask, now = new Date(), wanted = null) {
-  const week = weekHours(p.opening_hours), cafe = placeIcon(p) === 'cup', src = picturesOf(p)[0];
-  const days = Array.from({ length: DAYS_AHEAD }, (_, i) => { const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i); return { date, slots: slotsOf(week, date, now) }; });
+  const cafe = placeIcon(p) === 'cup', src = picturesOf(p)[0], days = tableDays(p, now);
   const pick = { people: 2, day: Math.max(0, days.findIndex(day => day.slots.length)), time: cafe ? 900 : 1140 };
   const asked = days.findIndex(({ date, slots }) => slots.length && date.toDateString() === wanted?.toDateString());
   if (asked >= 0) pick.day = asked;

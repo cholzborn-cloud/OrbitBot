@@ -95,3 +95,17 @@ describe('opening hours from OpenStreetMap', () => {
     expect(rows[6]).toEqual({ name: 'Sonntag', text: 'Geschlossen', today: false });
   });
 });
+
+describe('the night before and after a holiday', () => {
+  const now = (text, iso) => openNow(weekHours(text), 'DE', at(iso), text);
+  it('the next opening skips the holiday, and says nothing past a day that cannot be said', () => {
+    expect(now('Mo-Sa 08:00-20:00; PH off', '2026-12-31T20:30:00Z')).toEqual({ open: false, text: 'öffnet Samstag 8:00' });
+    expect(now('Mo-Sa 08:00-20:00; Dec 31 off', '2026-12-30T20:30:00Z')).toEqual({ open: false, text: 'öffnet Freitag 8:00' });
+    expect(now('Mo-Sa 08:00-20:00; PH off', '2027-01-05T20:30:00Z')).toEqual({ open: false, text: '' }); // 6 January: some states only
+  });
+
+  it('no late night comes from a day the place did not open', () => {
+    expect(now('Mo-Su 18:00-02:00; PH off', '2027-01-01T23:30:00Z')).toEqual({ open: false, text: 'öffnet 18:00' });
+    expect(now('Mo-Su 18:00-02:00; PH off', '2027-01-02T23:30:00Z')).toEqual({ open: true, text: 'bis 2:00' });
+  });
+});

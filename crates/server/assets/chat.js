@@ -1,5 +1,5 @@
 import { api, botById, can, currentBot, groupById, failure, nav, store, stateIsLoaded, applyAppSettings, paysSelf, toast, selectChat, putBot, putGroup, putSavedBot, hasNative, nativeInvoke, chatInView, resync, RESYNC_RETRY_MS, REOPEN_MAX_MS } from './core/app.js';
-import { dayBefore } from './core/plan-time.js';
+import { dayBefore, onNewDay } from './core/plan-time.js';
 import { $, esc, loadingRing, copyText, closePops, reducedMotion, confirmDialog, modal, germanError, isReplacedCard, ghost, ghostFadeOut, ms, curve, setBusy, ringWhile, closeButton, composing, dropdownHtml, watchRows } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { batchCardHtml, batchEvent, createBatchState, syncBatchCard } from './core/batch-card.js';
@@ -2462,6 +2462,7 @@ function scheduleRender(options) {
   renderQueued = true;
   requestAnimationFrame(() => { renderQueued = false; render(); });
 }
+onNewDay(() => scheduleRender()); // "Heute" and "Morgen" in the chat and its cards move on at midnight
 
 const loadErrorHtml = message => `<div class="chat-hello" data-focus-key="load-error"><h2>${t('Der Chat konnte nicht geladen werden.', 'The chat could not be loaded.')}</h2><p>${esc(germanError(message, t('OrbitBot erreicht gerade nichts. Prüf kurz dein Netz.', 'OrbitBot cannot reach anything right now. Check your network.')))}</p><div class="chat-actions"><button type="button" class="btn" data-reload-chat>${t('Erneut versuchen', 'Try again')}</button></div></div>`;
 /** The one entrance of a chat: a second one never runs against it. */
