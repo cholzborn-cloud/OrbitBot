@@ -277,6 +277,7 @@ export async function openSettings(page = 'general', anchor = null) {
   if (page !== 'dictation') endTrial();
   currentPage = page;
   pendingAnchor = anchor;
+  drawnPage = ''; // opened anew: where this page was scrolled to before must not cancel the place asked for now
   void root.offsetWidth; // the first open has just built the window: without this it would appear without its fade
   root.classList.add('open');
   root.dataset.page = page;
@@ -376,7 +377,7 @@ function render() {
   if (!content) return;
   keepScroll();
   const failed = pageError && pageError !== errorShown;
-  if (failed) scrollPositions.set(currentPage, 0); // the reason stands at the top
+  if (failed) { scrollPositions.set(currentPage, 0); pendingAnchor = null; } // the reason stands at the top
   errorShown = pageError;
   drawnPage = '';
   paintProfile();

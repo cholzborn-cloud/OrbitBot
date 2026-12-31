@@ -58,3 +58,19 @@ test('a place asked for is reached and stays, until the person scrolls on', asyn
   await expect(target).toBeAttached();
   await expect.poll(() => top(page)).toBe(60);
 });
+
+test('a place on the page that is already open is reached too, also after scrolling and after closing', async ({ page }) => {
+  await open(page, 'general');
+  const target = page.locator('#settingsContent [data-anchor="reset"]');
+  await expect(target).toBeAttached();
+  await page.waitForTimeout(600); // the page has loaded
+  await scroll(page, 60);
+  await expect(target).not.toBeInViewport();
+  await open(page, 'general', 'reset'); // a search hit over the open settings
+  await expect(target).toBeInViewport();
+  await scroll(page, 60);
+  await page.evaluate(() => dispatchEvent(new CustomEvent('orbit:close-settings')));
+  await expect(page.locator('#settingsWindow')).not.toHaveClass(/\bopen\b/);
+  await open(page, 'general', 'reset');
+  await expect(target).toBeInViewport();
+});
