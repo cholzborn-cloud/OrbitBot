@@ -1221,7 +1221,7 @@ Filled by the step 7 tracks ([ADR 29](adr/0029-step-7-scope.md), [ADR 30](adr/00
 Money moves only after "Erlauben" on the order's approval card (ADR 29 D2, D3, D20). The server never
 treats an order as allowed without the card. Orbi routes (`botctl cart|order|parcel`), German errors:
 
-- `POST /api/orbi/products` `{pages: [...]}` (`botctl product URL…`) takes what the Orbi's browser read on shop pages
+- `POST /api/orbi/products` `{pages: [...]}` (`botctl product URL…`, at most 16 MB) takes what the Orbi's browser read on shop pages
   (`bin/botctl/product.js`, several pages at once, public addresses only: [ADR 53](adr/0053-shop-pages-at-once.md)) and answers with `{message}`: the hits of a search page, or price, shop, rating, offers and
   data of product pages. The server remembers the pages for 24 hours and fills the items of a later `products` card from them
   by `url`: `price`, `was`, `shop`, `images` (up to 6), `kind`, `rating`, `reviews`, `stock`, `delivery`, `about`, `pros`, `cons`,
@@ -1374,12 +1374,13 @@ User routes (app and `botctl app`):
 - `POST /api/orbi/watches` `{url, belowCents? | wantAvailable?, name?, variant?, instruction?}` creates a
   routine with the trigger `{kind:"watch"}` (no schedule) plus a watch (`botctl watch add`). At most 20. The server reads the page every
   6 hours itself (https only; private, loopback and link-local addresses are refused after DNS and the
-  checked address is the one used; no redirect to such an address; body at most 2 MB; 20 s) and reads the
-  schema.org `Offer` from JSON-LD (of a `ProductGroup` the `hasVariant` that fits `variant`; of several different articles the one with the page's address or in its title, else none). `belowCents` counts in the currency
+  checked address is the one used; no redirect to such an address; only the first 2 MB of the page are read; 20 s) and reads the
+  schema.org `Offer` from JSON-LD (of a `ProductGroup` the `hasVariant` that fits `variant`, the cheapest one for sale when several fit; offers that differ in size, colour or name and products of one name are narrowed by `variant` the same way; without `variant` the one variant or offer whose own address is the watched one, if exactly one is; of several different articles the one with the page's address or in its title, else none). The price of a sold-out article is never a hit and reaches no limit, also when the watch is created. `belowCents` counts in the currency
   of the shop. What the page says when the watch is created is its first check, so nothing that holds already is a hit; a `belowCents` equal to the price of that moment means "cheaper than now". The chat line that confirms the watch is the server's and names article (the page's product name, else `name`, else the words of the address), shop, today's price and the limit; the command's answer repeats it. A model turn starts only on a hit: once per change, and again when the price within the limit falls further; its data name the `currency`. A page that does not name what the watch waits for
   (the price, or for `wantAvailable` the stock) puts one line into the chat; a page that does not answer is tried again after 15 minutes, and a second failure puts one there too. Errors:
   `watch_invalid`, `watch_limit` (409), `watch_url_refused`, `watch_page_unreadable`, `shop_not_here`.
-  The route reads the page once before it creates anything: a 4xx answer (other than 408 and 429) or a page without
+  The route reads the page once before it creates anything: a 4xx answer (other than 408 and 429), a redirect loop, a
+  redirect into a private network or away from https, or a page without
   what the watch waits for is `watch_page_unreadable`; if the page does not answer just then, the watch is
   created and `message` says that nothing was checked yet. A shop's block is never worked around.
 - `GET /api/orbi/watches` lists them. `GET /api/bots/{id}/watches` lists them for the app;

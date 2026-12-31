@@ -1830,6 +1830,25 @@ fn an_orbi_token_never_opens_user_routes() {
 }
 
 #[test]
+fn several_large_shop_pages_fit_into_one_product_call() {
+    let server = Server::start_ready(30);
+    let id = server.primary()["id"].as_str().unwrap().to_string();
+    // 3 MB of description on one page: more than the 2 MB a request may have by default.
+    let script = r#"f=$(mktemp)
+{
+  printf '{"pages":[{"asked":"https://a.example/1","products":[{"@type":"Product","name":"Regal","description":"'
+  head -c 3000000 /dev/zero | tr '\0' a
+  printf '"}]},{"asked":"https://b.example/2","products":[{"@type":"Product","name":"Lampe Nova"}]}]}'
+} > "$f"
+curl -s -w '\nproducts=%{http_code}\n' -H "Authorization: Bearer $ORBITBOT_TOKEN" -H 'Content-Type: application/json' --data-binary @"$f" "$ORBITBOT_URL/api/orbi/products"
+rm -f "$f"
+"#;
+    let out = orbi_runs(&server, &id, "products", script);
+    assert!(out.contains("products=200"), "{out}");
+    assert!(out.contains("Lampe Nova"), "{out}");
+}
+
+#[test]
 fn the_event_stream_delivers_a_bot_event_after_a_change() {
     use std::io::{Read, Write};
     let server = Server::start_ready(30);

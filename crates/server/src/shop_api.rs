@@ -15,7 +15,11 @@ pub fn orbi_routes() -> Router<AppState> {
     Router::new()
         .route("/cart", get(orbi_cart).post(orbi_cart_add))
         .route("/cart/show", post(orbi_cart_show))
-        .route("/products", post(orbi_products))
+        // Up to 8 pages come in one call, and shops write shipping and returns into every offer.
+        .route(
+            "/products",
+            post(orbi_products).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/orders", get(orbi_orders).post(orbi_order_create))
         .route("/orders/{id}", get(orbi_order))
         .route("/orders/{id}/status", post(orbi_order_status))

@@ -36,6 +36,12 @@ const RETRYING: &str = "Neuer Versuch in 15 Minuten: ";
 const NO_OFFER: &str =
     "Auf der Seite steht nicht, worauf die Beobachtung wartet: Preis oder Vorrat (JSON-LD).";
 
+/// Errors of `fetch_page` that asking again does not change.
+const TOO_MANY_HOPS: &str = "Zu viele Weiterleitungen.";
+const PRIVATE_NET: &str =
+    "Die Adresse zeigt auf ein privates oder internes Netz und wird nicht abgerufen.";
+const HTTPS_ONLY: &str = "Nur https-Adressen werden abgerufen.";
+
 /// What `fetch_page` starts its error with when the server answered, but not with the page.
 const ANSWERED: &str = "Die Seite antwortet mit ";
 
@@ -66,6 +72,8 @@ fn interval_ms() -> i64 {
 pub struct Offer {
     pub cents: Option<i64>,
     pub available: Option<bool>,
+    /// Sold out or discontinued: its price is one nobody can pay.
+    pub sold_out: bool,
     /// The currency the page names (`CHF`); most pages without one mean euros.
     pub currency: Option<String>,
     /// What the page calls the product.
@@ -102,7 +110,7 @@ async fn pinned_client(url: &reqwest::Url, agent: &str) -> Result<reqwest::Clien
                         .collect()
                 };
             if addresses.is_empty() || addresses.iter().any(|a| !ip_allowed(a.ip())) {
-                return Err("Die Adresse zeigt auf ein privates oder internes Netz und wird nicht abgerufen.".into());
+                return Err(PRIVATE_NET.into());
             }
             // All of them: where one way (IPv4 or IPv6) is dead, the other one is taken.
             builder = builder.resolve_to_addrs(&host, &addresses);
@@ -110,19 +118,19 @@ async fn pinned_client(url: &reqwest::Url, agent: &str) -> Result<reqwest::Clien
         "http" => {
             let origin = format!("http://{host}:{port}");
             if super::test_origin().as_deref() != Some(origin.as_str()) {
-                return Err("Nur https-Adressen werden abgerufen.".into());
+                return Err(HTTPS_ONLY.into());
             }
         }
-        _ => return Err("Nur https-Adressen werden abgerufen.".into()),
+        _ => return Err(HTTPS_ONLY.into()),
     }
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Reads the page, following at most `MAX_HOPS` redirects (each one checked again), up to 2 MB. Also says where it
-/// was in the end.
+/// Reads the page, following at most `MAX_HOPS` redirects (each one checked again), its first 2 MB (the data a
+/// shop keeps for machines stands near the top). Also says where it was in the end.
 pub async fn fetch_page(url: &str) -> Result<(String, String), String> {
     let agent = "Mozilla/5.0 (compatible; OrbitBot price watch)";
-    let (body, end) = fetch_limited(url, MAX_BODY, agent, false).await?;
+    let (body, end) = fetch_limited(url, MAX_BODY, agent, true).await?;
     Ok((String::from_utf8_lossy(&body).into_owned(), end))
 }
 
@@ -184,7 +192,7 @@ async fn fetch_limited(
         }
         return Ok((body, current.into()));
     }
-    Err("Zu viele Weiterleitungen.".into())
+    Err(TOO_MANY_HOPS.into())
 }
 
 // ---------------------------------------------------------------- reading the offer
@@ -348,10 +356,33 @@ fn number_cents(number: &str) -> Option<i64> {
     whole.checked_mul(100)?.checked_add(cents)
 }
 
-/// The words that tell a variant apart ("Größe M, schwarz" is `m` and `schwarz`).
+/// The words that tell a variant apart ("Größe M, schwarz" is `m` and `schwarz`). A point or comma between two
+/// digits belongs to the number: "42,5" and "42.5" are one size, and neither of them is 42. The same goes for
+/// "42 1/2" and "42 2/3".
 fn variant_words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
+    let mut text = text.to_lowercase();
+    for (sign, part, point) in [
+        ("½", " 1/2", ".5"),
+        ("⅓", " 1/3", ".33"),
+        ("⅔", " 2/3", ".67"),
+    ] {
+        text = text.replace(&format!(" {sign}"), sign).replace(sign, part);
+        for digit in '0'..='9' {
+            text = text.replace(&format!("{digit}{part}"), &format!("{digit}{point}"));
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
+    let text: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| match c {
+            '.' | ',' if i > 0 && digit(i - 1) && digit(i + 1) => '.',
+            '.' => ' ',
+            c => c,
+        })
+        .collect();
+    text.split(|c: char| !c.is_alphanumeric() && c != '.')
         .filter(|w| {
             !w.is_empty() && !["größe", "groesse", "size", "farbe", "color", "colour"].contains(w)
         })
@@ -359,38 +390,177 @@ fn variant_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a product of `hasVariant` is the wanted one: its own fields hold every word of it.
-fn is_variant(product: &Value, wanted: &[String]) -> bool {
-    holds(product, wanted, false)
+/// The fields that say which one it is, and those that also name it.
+const TRAITS: &[&str] = &["size", "color", "material", "pattern"];
+const NAMED: &[&str] = &["name", "sku", "size", "color", "material", "pattern"];
+
+/// The words of these fields of a node, and of the article an offer names (`itemOffered`). With `more`, the traits
+/// that stand as name and value count too (storage, sets): "Speicher" "256 GB".
+fn words_of(node: &Value, keys: &[&str], more: bool) -> Vec<String> {
+    let mut texts = Vec::new();
+    for product in [node, &node["itemOffered"]] {
+        for key in keys {
+            let value = &product[*key];
+            match value.as_str().or_else(|| value["name"].as_str()) {
+                Some(text) => texts.push(text.to_string()),
+                None if value.is_number() => texts.push(value.to_string()),
+                None => {}
+            }
+        }
+        let rows = product["additionalProperty"].as_array();
+        for row in rows.filter(|_| more).into_iter().flatten() {
+            if let (Some(name), Some(value)) = (row["name"].as_str(), row["value"].as_str()) {
+                texts.push(format!("{name} {value}"));
+            }
+        }
+    }
+    variant_words(&texts.join(" "))
 }
 
-/// With `more`, the traits that stand as name and value count too (storage, sets): "Speicher" "256 GB".
-fn holds(product: &Value, wanted: &[String], more: bool) -> bool {
-    let text = ["name", "sku", "size", "color", "material", "pattern"]
-        .iter()
-        .filter_map(|key| {
-            let value = &product[key];
-            value.as_str().or_else(|| value["name"].as_str())
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let rows = product["additionalProperty"]
-        .as_array()
-        .into_iter()
-        .flatten();
-    let rows = rows.filter(|_| more).filter_map(|row| {
-        Some(format!(
-            "{} {}",
-            row["name"].as_str()?,
-            row["value"].as_str()?
-        ))
-    });
-    let text = std::iter::once(text)
-        .chain(rows)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let words = variant_words(&text);
+/// Whether these fields of a node hold every word of the wish.
+fn holds(node: &Value, keys: &[&str], wanted: &[String], more: bool) -> bool {
+    let words = words_of(node, keys, more);
     wanted.iter().all(|word| words.contains(word))
+}
+
+/// The ones of `items` that are wanted: those whose traits hold every word, else those whose names do too, else
+/// the only one whose named traits do (a size named in a model's measurements is no size).
+fn fitting<'a>(items: &[&'a Value], wanted: &[String]) -> Vec<&'a Value> {
+    // A letter of a name all of them carry ("H&M", "s.Oliver") is no size.
+    let shared = match items {
+        [first, rest @ ..]
+            if !rest.is_empty() && rest.iter().all(|item| item["name"] == first["name"]) =>
+        {
+            variant_words(first["name"].as_str().unwrap_or_default())
+        }
+        _ => Vec::new(),
+    };
+    let letter = |word: &String| {
+        word.chars().count() == 1 && word.chars().all(char::is_alphabetic) && shared.contains(word)
+    };
+    let keys = if wanted.iter().any(letter) {
+        TRAITS
+    } else {
+        NAMED
+    };
+    let with = |keys: &[&str], more: bool| -> Vec<&'a Value> {
+        let all = items.iter().copied();
+        all.filter(|item| holds(item, keys, wanted, more)).collect()
+    };
+    for found in [with(TRAITS, false), with(keys, false)] {
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    let named = with(keys, true);
+    if named.len() == 1 { named } else { Vec::new() }
+}
+
+/// Whether an entry says which one it is (a size, a colour …), so entries can be told apart.
+fn has_traits(node: &Value) -> bool {
+    [node, &node["itemOffered"]].into_iter().any(|n| {
+        ["size", "color", "material", "pattern", "additionalProperty"]
+            .iter()
+            .any(|key| !n[*key].is_null())
+    })
+}
+
+/// The offers of a product as a list, also the ones inside an `AggregateOffer`.
+fn offers_of(node: &Value) -> Option<&Vec<Value>> {
+    let offers = &node["offers"];
+    offers.as_array().or_else(|| offers["offers"].as_array())
+}
+
+/// Whether the entries of a list say which one each of them is: by a size or a colour, or by names that differ
+/// ("Schwarz / 42", "Schwarz / 43").
+fn told_apart(entries: &[&Value]) -> bool {
+    let mut names: Vec<Vec<String>> = entries
+        .iter()
+        .map(|node| words_of(node, &["name"], false))
+        .filter(|words| !words.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    let traits = entries
+        .iter()
+        .filter(|node| has_traits(node) || narrowed(node));
+    names.len() >= 2 || traits.count() >= 2
+}
+
+/// Whether an entry holds choices of its own, among which `offer_of` has applied the wish already.
+fn narrowed(node: &Value) -> bool {
+    !node["hasVariant"].is_null()
+        || offers_of(node).is_some_and(|list| told_apart(&list.iter().collect::<Vec<_>>()))
+}
+
+/// Whether several products say which one they are, and not all the same.
+fn differ(products: &[&Value]) -> bool {
+    let mut words = products
+        .iter()
+        .filter(|p| has_traits(p))
+        .map(|p| words_of(p, TRAITS, true));
+    words
+        .next()
+        .is_some_and(|first| words.any(|other| other != first))
+}
+
+/// The cheapest one that is available, else the cheapest.
+fn cheapest(offers: Vec<Offer>) -> Option<Offer> {
+    offers
+        .iter()
+        .filter(|o| o.available != Some(false))
+        .min_by_key(|o| o.cents.unwrap_or(i64::MAX))
+        .or_else(|| offers.iter().min_by_key(|o| o.cents.unwrap_or(i64::MAX)))
+        .cloned()
+}
+
+/// The offer of a list: the cheapest. With a wish, and entries that say which one they are, only the wanted ones
+/// count. `above` is the product the list belongs to: what it names itself (its colour) no entry has to repeat.
+fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
+    let entries: Vec<(&Value, Offer)> = list
+        .iter()
+        .filter_map(|node| Some((node, offer_of(node, variant)?)))
+        .collect();
+    // Asked of the whole list: one entry that is left because the others did not fit is not the wanted one yet.
+    if variant.is_empty() || !told_apart(&list.iter().collect::<Vec<_>>()) {
+        return cheapest(entries.into_iter().map(|(_, offer)| offer).collect());
+    }
+    // An entry with choices of its own (a colour with its sizes) is wanted when one of them was.
+    let (deep, entries): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(node, _)| narrowed(node));
+    let nodes: Vec<&Value> = entries.iter().map(|(node, _)| *node).collect();
+    let mut own = fitting(&nodes, variant);
+    if own.is_empty() {
+        // A single letter or a number of the product's name ("H&M", "Air 90") may well be the size.
+        let mut traits = above.clone();
+        if let Some(map) = traits.as_object_mut() {
+            map.remove("name");
+        }
+        let mut known = words_of(&traits, NAMED, false);
+        let name = variant_words(above["name"].as_str().unwrap_or_default());
+        known.extend(name.into_iter().filter(|w| {
+            w.chars().count() > 1 && !w.chars().all(|c| c.is_ascii_digit() || c == '.')
+        }));
+        let rest: Vec<String> = variant
+            .iter()
+            .filter(|w| !known.contains(w))
+            .cloned()
+            .collect();
+        own = if rest.is_empty() {
+            nodes
+        } else {
+            fitting(&nodes, &rest)
+        };
+    }
+    let own = entries
+        .into_iter()
+        .filter(|(node, _)| own.iter().any(|one| std::ptr::eq(*one, *node)));
+    cheapest(
+        deep.into_iter()
+            .chain(own)
+            .map(|(_, offer)| offer)
+            .collect(),
+    )
 }
 
 /// The currency of an offer: its own, else the one of its price specification.
@@ -409,18 +579,11 @@ fn currency_of(map: &serde_json::Map<String, Value>) -> Option<String> {
 
 fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
     match node {
-        Value::Array(list) => {
-            // Several offers: the cheapest one that is available, else the cheapest.
-            let offers: Vec<Offer> = list.iter().filter_map(|n| offer_of(n, variant)).collect();
-            offers
-                .iter()
-                .filter(|o| o.available != Some(false))
-                .min_by_key(|o| o.cents.unwrap_or(i64::MAX))
-                .or_else(|| offers.iter().min_by_key(|o| o.cents.unwrap_or(i64::MAX)))
-                .cloned()
-        }
+        Value::Array(list) => among(list, variant, &Value::Null),
         Value::Object(map) => {
-            let variants = map.get("hasVariant").map(|v| match v {
+            // The price correction leaves an empty `hasVariant` on a product without variants.
+            let variants = map.get("hasVariant").filter(|v| !v.is_null());
+            let variants = variants.map(|v| match v {
                 Value::Array(list) => list.as_slice(),
                 one => std::slice::from_ref(one),
             });
@@ -428,23 +591,26 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
             if let Some(variants) = variants
                 && !variant.is_empty()
             {
-                let own = variants
-                    .iter()
-                    .filter(|product| is_variant(product, variant));
-                if own.clone().next().is_some() {
-                    return own
-                        .into_iter()
-                        .find_map(|product| offer_of(product, variant));
-                }
-                // A size named in a model's measurements is no size: only a single hit counts here.
-                let mut named = variants.iter().filter(|p| holds(p, variant, true));
-                return match (named.next(), named.next()) {
-                    (Some(one), None) => offer_of(one, variant),
-                    _ => None,
-                };
+                let all: Vec<&Value> = variants.iter().collect();
+                // The offers of the wanted one do not name its size again.
+                let own = fitting(&all, variant).into_iter();
+                return cheapest(own.filter_map(|product| offer_of(product, &[])).collect());
             }
             if let Some(offers) = map.get("offers") {
-                return offer_of(offers, variant).map(|offer| Offer {
+                let found = match offers {
+                    Value::Array(list) => among(list, variant, node),
+                    // The entries of an "AggregateOffer" do not repeat what the product names either.
+                    one => match one["offers"].as_array() {
+                        Some(list) => among(list, variant, node).map(|offer| Offer {
+                            currency: offer
+                                .currency
+                                .or_else(|| one.as_object().and_then(currency_of)),
+                            ..offer
+                        }),
+                        None => offer_of(one, variant),
+                    },
+                };
+                return found.map(|offer| Offer {
                     currency: offer.currency.or_else(|| currency_of(map)),
                     name: name_of(map).or(offer.name),
                     ..offer
@@ -456,24 +622,17 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
             if let Some(Value::Array(_)) = map.get("hasVariant") {
                 return offer_of(&map["hasVariant"], variant);
             }
-            let price = map
-                .get("price")
-                .or_else(|| map.get("lowPrice"))
-                .and_then(|p| match p {
-                    Value::String(s) => data_cents(s, currency_of(map).as_deref()),
-                    // A JSON number is always a decimal price: `9.999` is not 9999.
-                    Value::Number(n) => n
-                        .as_i64()
-                        .filter(|whole| *whole >= 0)
-                        .and_then(|whole| whole.checked_mul(100))
-                        .or_else(|| {
-                            n.as_f64()
-                                .map(|f| (f * 100.0).round())
-                                .filter(|c| c.is_finite() && *c >= 0.0 && *c < 1e15)
-                                .map(|c| c as i64)
-                        }),
-                    _ => None,
-                });
+            // The same amount the product card takes: also from `priceSpecification`, never a members' price.
+            // A `price` that is there but unclear does not fall back to `lowPrice`.
+            let currency = currency_of(map);
+            let amount = crate::product_price::of_offer(node).0.or_else(|| {
+                let low = map.get("lowPrice").filter(|_| !map.contains_key("price"))?;
+                crate::product_page::amount(low, currency.as_deref().unwrap_or("EUR"))
+            });
+            let price = amount
+                .map(|amount| (amount * 100.0).round())
+                .filter(|c| c.is_finite() && *c >= 0.0 && *c < 1e15)
+                .map(|c| c as i64);
             let available = map.get("availability").and_then(Value::as_str).map(|a| {
                 let a = a.to_lowercase();
                 a.contains("instock")
@@ -484,7 +643,9 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
             (price.is_some() || available.is_some()).then_some(Offer {
                 cents: price,
                 available,
-                currency: currency_of(map),
+                sold_out: crate::product_page::stock_words(&node["availability"])
+                    == Some(crate::product_page::SOLD_OUT),
+                currency,
                 name: name_of(map),
             })
         }
@@ -557,6 +718,9 @@ fn products_in<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
                     || map.contains_key("offers")
                 {
                     out.push(node);
+                } else if let Some(main) = map.get("mainEntity") {
+                    // A "WebPage" that holds its product.
+                    products_in(main, out);
                 }
             }
         },
@@ -608,28 +772,76 @@ fn main_product<'a>(
     }
 }
 
+/// The offer of the one part of the page that stands at the watched address: a variant, an offer of a list, or one
+/// of several products of one name. `None` when not exactly one does; `Some(None)` when it names nothing to read.
+fn at_address(products: &[&Value], page: &str) -> Option<Option<Offer>> {
+    use crate::product_page::key;
+    let base = reqwest::Url::parse(page).ok()?;
+    let own = key(page)?;
+    let here = |node: &Value| {
+        let offers = match &node["offers"] {
+            Value::Array(list) => list.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        [node, &node["itemOffered"]]
+            .into_iter()
+            .chain(offers)
+            .any(|n| {
+                n["url"]
+                    .as_str()
+                    .filter(|link| !link.trim().is_empty())
+                    .and_then(|link| base.join(link).ok())
+                    .and_then(|link| key(link.as_str()))
+                    .is_some_and(|k| k == own)
+            })
+    };
+    for field in ["hasVariant", "offers"] {
+        let mut hits = products
+            .iter()
+            .copied()
+            .flat_map(|product| {
+                let parts = match field {
+                    "offers" => offers_of(product),
+                    _ => product[field].as_array(),
+                };
+                let parts = parts.into_iter().flatten();
+                parts.map(move |part| (product, part))
+            })
+            .filter(|(_, part)| here(part));
+        if let (Some((product, part)), None) = (hits.next(), hits.next()) {
+            return Some(offer_of(part, &[]).map(|offer| {
+                let above = product.as_object().and_then(name_of);
+                let name = if field == "offers" {
+                    above.or(offer.name)
+                } else {
+                    offer.name.or(above)
+                };
+                let currency = offer
+                    .currency
+                    .or_else(|| product.as_object().and_then(currency_of))
+                    .or_else(|| product["offers"].as_object().and_then(currency_of));
+                Offer {
+                    name,
+                    currency,
+                    ..offer
+                }
+            }));
+        }
+    }
+    if products.len() > 1 {
+        let mut hits = products.iter().copied().filter(|product| here(product));
+        if let (Some(one), None) = (hits.next(), hits.next()) {
+            return Some(offer_of(one, &[]));
+        }
+    }
+    None
+}
+
 /// The offer of the article the page is about, from its JSON-LD; of a page with variants the wanted one. `pages`:
 /// the address that is watched and the one its redirects led to.
 pub fn parse_offer(html: &str, pages: &[&str], variant: Option<&str>) -> Option<Offer> {
     let variant = variant_words(variant.unwrap_or_default());
-    // Same length as `html`: "İ" has more bytes in full lower case, and the places found would shift.
-    let lower = html.to_ascii_lowercase();
-    let mut from = 0;
-    let mut blocks = Vec::new();
-    while let Some(start) = lower[from..].find("application/ld+json") {
-        let Some(tag_end) = lower[from + start..].find('>') else {
-            break;
-        };
-        let tag_end = tag_end + from + start + 1;
-        let Some(close) = lower[tag_end..].find("</script") else {
-            break;
-        };
-        let close = close + tag_end;
-        if let Ok(json) = serde_json::from_str::<Value>(html[tag_end..close].trim()) {
-            blocks.push(json);
-        }
-        from = close;
-    }
+    let blocks = crate::hotel_page::blocks(html);
     let mut products = Vec::new();
     blocks.iter().for_each(|b| products_in(b, &mut products));
     // A price per square metre or with a voucher is no drop of the price.
@@ -639,8 +851,27 @@ pub fn parse_offer(html: &str, pages: &[&str], variant: Option<&str>) -> Option<
         crate::product_price::correct(&mut page);
         page["products"].take()
     };
-    match main_product(&products, html, pages) {
+    let main = main_product(&products, html, pages);
+    // Without a wish, the link that was given names the one meant. A wish always goes first.
+    if variant.is_empty() {
+        let meant: &[&Value] = match &main {
+            Ok(Some(one)) => std::slice::from_ref(one),
+            Ok(None) => &products,
+            Err(()) => &[],
+        };
+        let fixed = priced(meant);
+        let list: Vec<&Value> = fixed.as_array().into_iter().flatten().collect();
+        // The watched address first; where its redirects led only when that one names nothing.
+        if let Some(found) = pages.iter().find_map(|page| at_address(&list, page)) {
+            return found;
+        }
+    }
+    match main {
         Ok(Some(one)) => offer_of(&priced(&[one]), &variant),
+        // Products of one name that differ in size or colour are one list, also from blocks of their own.
+        Ok(None) if !variant.is_empty() && differ(&products) => {
+            offer_of(&priced(&products), &variant)
+        }
         Ok(None) => blocks.iter().find_map(|block| {
             let mut own = Vec::new();
             products_in(block, &mut own);
@@ -682,6 +913,19 @@ fn refused(message: impl Into<String>) -> ApiError {
     ApiError::coded(StatusCode::BAD_REQUEST, "watch_url_refused", message.into())
 }
 
+/// An address that is a private IP itself (the test shop aside).
+fn literal_private(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+        })
+        .is_some_and(|ip| {
+            !ip_allowed(ip) && super::origin_of(url).as_deref() != super::test_origin().as_deref()
+        })
+}
+
 /// Reads the page once before a watch is promised. A shop that says no, a page that is not there
 /// and a page without what the watch waits for are refused; a shop's block is never worked around.
 /// `Some` is what to say instead of the plain promise when the page did not answer just now.
@@ -690,7 +934,7 @@ pub async fn probe(v: &Value) -> Result<(Option<Offer>, Option<&'static str>), A
     let below = v["belowCents"].as_i64().is_some();
     let want = v["wantAvailable"].as_bool().unwrap_or(false);
     // What `create` refuses anyway is not fetched.
-    if super::origin_of(url).is_none() || !(below || want) {
+    if super::origin_of(url).is_none() || literal_private(url) || !(below || want) {
         return Ok((None, None));
     }
     let unreadable = |why: String| {
@@ -712,6 +956,9 @@ pub async fn probe(v: &Value) -> Result<(Option<Offer>, Option<&'static str>), A
             Some(status) => Err(unreadable(format!(
                 "Dieser Shop lässt die Abfrage nicht zu ({status})."
             ))),
+            None if [TOO_MANY_HOPS, PRIVATE_NET, HTTPS_ONLY].contains(&error.as_str()) => {
+                Err(unreadable(error))
+            }
             None => Ok((
                 None,
                 Some(
@@ -749,16 +996,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     if super::origin_of(&url).is_none() {
         return Err(refused("Beobachtet werden nur https-Adressen."));
     }
-    let literal_private = reqwest::Url::parse(&url)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-        })
-        .is_some_and(|ip| {
-            !ip_allowed(ip) && super::origin_of(&url).as_deref() != super::test_origin().as_deref()
-        });
-    if literal_private {
+    if literal_private(&url) {
         return Err(refused("Diese Adresse liegt in einem privaten Netz."));
     }
     let below = v["belowCents"].as_i64();
@@ -770,8 +1008,11 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     }
     let want_available = v["wantAvailable"].as_bool().unwrap_or(false);
     // "Cheaper" without a named limit comes as the price of now: only a lower one is news.
-    let now_cents = seen.and_then(|offer| offer.cents);
-    let asked_now = below.is_some() && below == now_cents;
+    // Nobody can pay the price of a sold-out article: it reaches no limit yet.
+    let shown_cents = seen.and_then(|offer| offer.cents);
+    let sold_out = seen.is_some_and(|offer| offer.sold_out);
+    let now_cents = shown_cents.filter(|_| !sold_out);
+    let asked_now = below.is_some() && below == shown_cents;
     let below = below.map(|b| if asked_now { (b - 1).max(1) } else { b });
     let reached = below.zip(now_cents).is_some_and(|(b, now)| now <= b) || asked_now;
     let there = want_available && seen.is_some_and(|offer| offer.available == Some(true));
@@ -837,7 +1078,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     if let Some(offer) = seen {
         app.db.watch_checked(
             &routine.id,
-            offer.cents,
+            now_cents,
             offer.available,
             false,
             None,
@@ -859,11 +1100,11 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
         })
         .or(from_path)
         .unwrap_or_else(|| "Artikel".into());
-    let today = match now_cents {
+    let today = match shown_cents {
         Some(now) => format!("heute {}", price(now)),
         None => "Preis heute unbekannt".to_string(),
     };
-    let goal = match (below, now_cents) {
+    let goal = match (below, shown_cents) {
         (Some(_), Some(now)) if asked_now => format!("Meldung unter {}", price(now)),
         (Some(cents), Some(_)) if reached => format!(
             "Grenze {} schon erreicht, Meldung erst, wenn es billiger wird",
@@ -890,6 +1131,9 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     }
     if there {
         message.push_str(" Es ist jetzt schon verfügbar: Sag das sofort.");
+    }
+    if sold_out {
+        message.push_str(" Es ist gerade ausverkauft: Sag das dazu.");
     }
     status_line(app, me, "Beobachtung läuft", &line);
     Ok(json!({ "ok": true, "routineId": routine.id, "watch": watch.view(), "message": message }))
@@ -975,7 +1219,7 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
         }
     };
     // The page has to answer what the watch waits for; otherwise it would stay silent for good.
-    let Some(offer) = parse_offer(
+    let Some(mut offer) = parse_offer(
         &html,
         &[watch.url.as_str(), end.as_str()],
         watch.variant.as_deref(),
@@ -995,6 +1239,10 @@ pub async fn check(app: &Arc<App>, watch: &Watch) {
         }
         return;
     };
+    // Nobody can buy at the price of a sold-out article: no hit, and the last price one could pay stays.
+    if offer.sold_out {
+        offer.cents = None;
+    }
     let hit = is_hit(watch, &offer);
     app.db
         .watch_checked(
@@ -1280,6 +1528,7 @@ mod tests {
             Some(Offer {
                 cents: Some(1290),
                 available: Some(true),
+                sold_out: false,
                 currency: Some("EUR".into()),
                 name: Some("Kaffee".into()),
             })
@@ -1290,6 +1539,7 @@ mod tests {
             Some(Offer {
                 cents: Some(129900),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             })
@@ -1355,6 +1605,7 @@ mod tests {
             &Offer {
                 cents: Some(1290),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1367,6 +1618,7 @@ mod tests {
             &Offer {
                 cents: Some(999),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1378,6 +1630,7 @@ mod tests {
             &Offer {
                 cents: Some(999),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1389,6 +1642,7 @@ mod tests {
             &Offer {
                 cents: Some(950),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1402,6 +1656,7 @@ mod tests {
             &Offer {
                 cents: Some(1),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1412,6 +1667,7 @@ mod tests {
             &Offer {
                 cents: Some(1),
                 available: Some(true),
+                sold_out: false,
                 currency: None,
                 name: None,
             }
@@ -1845,5 +2101,349 @@ mod tests {
         super::super::set_test_origin(None);
         assert_eq!(state(), (Some(4000), 1));
         assert_eq!(app.db.routine_runs(&id)[0].trigger, "watch");
+    }
+
+    fn read(data: Value, pages: &[&str], variant: Option<&str>) -> Option<Offer> {
+        let page = format!(r#"<script type="application/ld+json">{data}</script>"#);
+        parse_offer(&page, pages, variant)
+    }
+
+    #[test]
+    fn a_price_is_read_the_way_the_product_card_reads_it() {
+        let cents = |html: String| parse_offer(&html, &[], None).and_then(|o| o.cents);
+        let block = |data: &str| format!(r#"<script type="application/ld+json">{data}</script>"#);
+        let product = |offers: &str| block(&format!(r#"{{"@type":"Product","offers":{offers}}}"#));
+        assert_eq!(
+            cents(product(
+                r#"{"priceSpecification":[{"price":"59.00","priceCurrency":"EUR"}],"availability":"InStock"}"#
+            )),
+            Some(5900)
+        );
+        // A raw line break inside a text.
+        assert_eq!(
+            cents(block(
+                "{\"@type\":\"Product\",\"description\":\"eins\nzwei\",\"offers\":{\"price\":\"59.00\"}}"
+            )),
+            Some(5900)
+        );
+        assert_eq!(
+            cents(block(
+                r#"{"@type":"WebPage","mainEntity":{"@type":"Product","offers":{"price":"59.00"}}}"#
+            )),
+            Some(5900)
+        );
+        assert_eq!(
+            cents(product(
+                r#"{"price":"49","priceSpecification":[{"price":"49","validForMemberTier":{}},{"price":"59"}]}"#
+            )),
+            Some(5900)
+        );
+        assert_eq!(
+            cents(product(
+                r#"{"price":null,"lowPrice":5,"availability":"InStock"}"#
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn a_wished_size_counts_also_in_a_list_of_offers() {
+        let offer =
+            |size: &str, stock: &str| json!({"size": size, "price": 59, "availability": stock});
+        let there = |data: Value, wish: &str| read(data, &[], Some(wish)).map(|o| o.available);
+        let shoe = json!({"@type": "Product", "name": "Schuh", "color": "Schwarz",
+            "offers": [offer("38", "InStock"), offer("42", "OutOfStock")]});
+        assert_eq!(there(shoe.clone(), "42"), Some(Some(false)));
+        assert_eq!(there(shoe.clone(), "Schwarz, 42"), Some(Some(false)));
+        assert_eq!(there(shoe.clone(), "Schwarz"), Some(Some(true)));
+        assert_eq!(there(shoe, "44"), None);
+        // The letter of a brand is not taken out of the wish.
+        let shirt = json!({"@type": "Product", "name": "H&M Shirt",
+            "offers": [offer("S", "InStock"), offer("M", "OutOfStock")]});
+        assert_eq!(there(shirt, "M"), Some(Some(false)));
+        // Products of one name, in one list and in blocks of their own.
+        let one = |size: &str, stock: &str| json!({"@type": "Product", "name": "Schuh", "size": size, "offers": {"price": 59, "availability": stock}});
+        let list = json!([one("38", "InStock"), one("42", "OutOfStock")]);
+        assert_eq!(there(list, "42"), Some(Some(false)));
+        let blocks = [one("38", "InStock"), one("42", "OutOfStock")]
+            .map(|p| format!(r#"<script type="application/ld+json">{p}</script>"#))
+            .concat();
+        let seen = parse_offer(&blocks, &[], Some("42"));
+        assert_eq!(seen.and_then(|o| o.available), Some(false));
+        // Offers that tell themselves apart by their names only.
+        let titled =
+            |title: &str, stock: &str| json!({"name": title, "price": 59, "availability": stock});
+        let named = json!({"@type": "Product", "name": "Schuh",
+            "offers": [titled("Schwarz / 38", "InStock"), titled("Schwarz / 42", "OutOfStock")]});
+        assert_eq!(there(named.clone(), "Schwarz, 42"), Some(Some(false)));
+        assert_eq!(there(named, "43"), None);
+        // The list inside an "AggregateOffer": the colour stands at the product.
+        let inside = json!({"@type": "Product", "name": "Schuh", "color": "Schwarz",
+            "offers": {"@type": "AggregateOffer", "priceCurrency": "CHF",
+                "offers": [offer("38", "InStock"), offer("42", "OutOfStock")]}});
+        assert_eq!(there(inside.clone(), "Schwarz, 42"), Some(Some(false)));
+        let currency = read(inside, &[], Some("42")).and_then(|o| o.currency);
+        assert_eq!(currency.as_deref(), Some("CHF"));
+        // A single offer that names no size stays readable.
+        let single =
+            json!({"@type": "Product", "offers": {"price": 59, "availability": "InStock"}});
+        assert_eq!(there(single.clone(), "42"), Some(Some(true)));
+        // With text on the page the price correction runs; it must not turn the wish into "no such variant".
+        let both = json!([
+            {"@type": "Product", "name": "Schuh", "offers": {"price": 59}},
+            {"@type": "Product", "name": "Socke", "offers": {"price": 5}}
+        ]);
+        let shown = format!(
+            r#"<title>Schuh</title><script type="application/ld+json">{both}</script><h1>Schuh</h1><p>59,00 €</p><button>In den Warenkorb</button>"#
+        );
+        assert!(parse_offer(&shown, &[], Some("42")).is_some());
+    }
+
+    #[test]
+    fn a_wish_reaches_sizes_below_a_colour_and_a_brand_letter_is_no_size() {
+        let size =
+            |size: &str, stock: &str| json!({"size": size, "price": 59, "availability": stock});
+        let color = |color: &str, stock: &str| {
+            json!({"@type": "Product", "name": "Schuh", "color": color,
+                "offers": [size("38", "InStock"), size("42", stock)]})
+        };
+        let there = |data: Value, wish: &str| read(data, &[], Some(wish)).map(|o| o.available);
+        let colors = json!([color("Schwarz", "OutOfStock"), color("Weiß", "InStock")]);
+        assert_eq!(there(colors.clone(), "Schwarz, 42"), Some(Some(false)));
+        assert_eq!(there(colors, "42"), Some(Some(true)));
+        // The black one has no 42: the white one is not taken for it.
+        let mixed = json!([
+            {"@type": "Product", "name": "Schuh", "color": "Schwarz",
+                "offers": [size("38", "InStock"), size("44", "InStock")]},
+            {"@type": "Product", "name": "Schuh", "color": "Weiß",
+                "offers": {"price": 49, "availability": "InStock"}}
+        ]);
+        assert_eq!(there(mixed, "Schwarz, 42"), None);
+        // The same product in two blocks.
+        let twice = format!(
+            r#"<script type="application/ld+json">{}</script>"#,
+            color("Schwarz", "OutOfStock")
+        )
+        .repeat(2);
+        let seen = parse_offer(&twice, &[], Some("42"));
+        assert_eq!(seen.and_then(|o| o.available), Some(false));
+        let shirt = |size: &str, stock: &str| json!({"name": "H&M Shirt", "size": size, "price": 9, "availability": stock});
+        let shirts = |other: Value| {
+            json!({"@type": "Product", "name": "H&M Shirt",
+                "offers": [shirt("S", "InStock"), other]})
+        };
+        assert_eq!(
+            there(shirts(shirt("M", "OutOfStock")), "M"),
+            Some(Some(false))
+        );
+        assert_eq!(there(shirts(shirt("L", "InStock")), "M"), None);
+    }
+
+    #[test]
+    fn a_half_size_is_not_the_whole_one_and_every_fitting_variant_counts() {
+        let group = |variants: Value| json!({"@type": "ProductGroup", "name": "Schuh", "hasVariant": variants});
+        let one = |size: &str, color: &str, stock: &str| json!({"@type": "Product", "size": size, "color": color, "offers": {"price": 59, "availability": stock}});
+        let halves = group(json!([
+            one("41", "rot", "InStock"),
+            one("42.5", "rot", "InStock")
+        ]));
+        assert_eq!(read(halves.clone(), &[], Some("42")), None);
+        assert!(read(halves, &[], Some("42,5")).is_some());
+        let thirds = group(json!([
+            one("41 1/3", "rot", "InStock"),
+            one("42 2/3", "rot", "InStock")
+        ]));
+        assert_eq!(read(thirds.clone(), &[], Some("42")), None);
+        for wish in ["42 2/3", "Größe 42⅔, rot", "42 ⅔"] {
+            assert!(read(thirds.clone(), &[], Some(wish)).is_some(), "{wish}");
+        }
+        let colors = group(json!([
+            one("M", "Schwarz", "OutOfStock"),
+            one("M", "Weiß", "InStock")
+        ]));
+        let seen = read(colors, &[], Some("M"));
+        assert_eq!(seen.and_then(|o| o.available), Some(true));
+    }
+
+    #[test]
+    fn a_link_to_one_variant_watches_that_one() {
+        let second = "https://shop.example/p/x?variant=2";
+        let offer = |price: u32, link: &str, stock: &str| json!({"price": price, "url": link, "availability": stock});
+        let group = |stock: &str| {
+            json!({"@type": "ProductGroup", "name": "Stick", "hasVariant": [
+                {"@type": "Product", "offers": offer(19, "/p/x?variant=1", "InStock")},
+                {"@type": "Product", "offers": offer(59, second, stock)}]})
+        };
+        let list = json!({"@type": "Product", "name": "Stick", "offers": [
+            offer(19, "/p/x?variant=1", "InStock"), offer(59, "/p/x?variant=2", "InStock")]});
+        for data in [group("InStock"), list] {
+            let seen = read(data.clone(), &[second], None).unwrap();
+            assert_eq!(
+                (seen.cents, seen.name.as_deref()),
+                (Some(5900), Some("Stick"))
+            );
+            let plain = read(data, &["https://shop.example/p/x"], None).unwrap();
+            assert_eq!(plain.cents, Some(1900));
+        }
+        // A wish goes before the link.
+        let sized = json!({"@type": "ProductGroup", "hasVariant": [
+            {"@type": "Product", "size": "S", "offers": offer(19, "/p/x?variant=1", "InStock")},
+            {"@type": "Product", "size": "L", "offers": offer(59, second, "InStock")}]});
+        let wished = read(sized, &[second], Some("S"));
+        assert_eq!(wished.and_then(|o| o.cents), Some(1900));
+        let gone = read(group("OutOfStock"), &[second], None).unwrap();
+        assert_eq!((gone.cents, gone.available), (Some(5900), Some(false)));
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_price_of_a_sold_out_article_is_no_hit() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        // The hits after each check of a watch with the limit 50.
+        let hits = async |pages: &[(u32, &str)]| {
+            let answers = pages.iter().map(|(price, stock)| {
+                let body = format!(
+                    r#"<script type="application/ld+json">{{"offers":{{"price":"{price}","availability":"{stock}"}}}}</script>"#
+                );
+                ("200 OK", body)
+            });
+            let origin = answering_shop(answers.collect());
+            super::super::set_test_origin(Some(origin.clone()));
+            let made = create(
+                &app,
+                &bot.id,
+                &json!({"url": format!("{origin}/p"), "belowCents": 5000}),
+                None,
+            )
+            .unwrap();
+            let mut hits = Vec::new();
+            for _ in pages {
+                app.db
+                    .conn()
+                    .execute("UPDATE watch_state SET next_check_at = 0", [])
+                    .unwrap();
+                tick(&app).await;
+                hits.push(app.db.watches_of(&bot.id).remove(0).hits);
+            }
+            super::super::set_test_origin(None);
+            app.db
+                .watch_delete(made["routineId"].as_str().unwrap())
+                .unwrap();
+            hits
+        };
+        let (there, gone, soon) = ("InStock", "OutOfStock", "PreOrder");
+        assert_eq!(
+            hits(&[(60, there), (45, gone), (45, there)]).await,
+            [0, 0, 1]
+        );
+        assert_eq!(
+            hits(&[(45, there), (45, gone), (45, there)]).await,
+            [1, 1, 1]
+        );
+        assert_eq!(
+            hits(&[(60, there), (45, soon), (45, soon)]).await,
+            [0, 1, 1]
+        );
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_article_sold_out_at_the_start_is_a_hit_once_one_can_buy_it() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let page = |stock: &str| {
+            let body = format!(
+                r#"<script type="application/ld+json">{{"offers":{{"price":"45","availability":"{stock}"}}}}</script>"#
+            );
+            ("200 OK", body)
+        };
+        let origin = answering_shop(vec![page("OutOfStock"), page("InStock")]);
+        super::super::set_test_origin(Some(origin.clone()));
+        let reply = add(
+            &app,
+            &bot.id,
+            &json!({"url": format!("{origin}/p"), "belowCents": 5000}),
+        )
+        .await
+        .unwrap();
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("heute 45,00 €"), "{message}");
+        assert!(message.contains("ausverkauft"), "{message}");
+        assert!(!message.contains("schon erreicht"), "{message}");
+        app.db
+            .conn()
+            .execute("UPDATE watch_state SET next_check_at = 0", [])
+            .unwrap();
+        tick(&app).await;
+        assert_eq!(app.db.watches_of(&bot.id).remove(0).hits, 1);
+        app.db
+            .watch_delete(reply["routineId"].as_str().unwrap())
+            .unwrap();
+        // "When it gets cheaper", asked while it is sold out: back at the same price is no news.
+        let cheaper = page("InStock").1.replace("45", "44");
+        let origin = answering_shop(vec![
+            page("OutOfStock"),
+            page("InStock"),
+            ("200 OK", cheaper),
+        ]);
+        super::super::set_test_origin(Some(origin.clone()));
+        let reply = add(
+            &app,
+            &bot.id,
+            &json!({"url": format!("{origin}/p"), "belowCents": 4500}),
+        )
+        .await
+        .unwrap();
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("Meldung unter 45,00 €"), "{message}");
+        for expected in [0, 1] {
+            app.db
+                .conn()
+                .execute("UPDATE watch_state SET next_check_at = 0", [])
+                .unwrap();
+            tick(&app).await;
+            assert_eq!(app.db.watches_of(&bot.id).remove(0).hits, expected);
+        }
+        super::super::set_test_origin(None);
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_long_page_is_read_at_its_start_and_a_loop_is_refused() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let probed = async |status: &'static str, body: String| {
+            let origin = answering_shop(vec![(status, body)]);
+            super::super::set_test_origin(Some(origin.clone()));
+            probe(&json!({"url": format!("{origin}/p"), "belowCents": 5000}))
+                .await
+                .map(|(offer, _)| offer.and_then(|o| o.cents))
+                .map_err(|e| e.code)
+        };
+        let filler = "x".repeat(3 * 1024 * 1024);
+        let data = r#"<script type="application/ld+json">{"offers":{"price":"60"}}</script>"#;
+        assert_eq!(
+            probed("200 OK", format!("{data}{filler}")).await,
+            Ok(Some(6000))
+        );
+        assert_eq!(probed("200 OK", filler).await, Err("watch_page_unreadable"));
+        assert_eq!(
+            probed("302 Found\r\nLocation: /p", String::new()).await,
+            Err("watch_page_unreadable")
+        );
+        super::super::set_test_origin(None);
     }
 }
