@@ -42,6 +42,8 @@ describe('Mac setup: local errors (i18n.localError)', () => {
     expect(native(copy)).toBe(t(copy, 'The installation was stopped. The update could not be prepared. Check the free storage of the server. The version before stays.'));
     const second = 'Die Installation ist abgebrochen. Auf dem Server läuft schon eine Installation. Warte ein paar Minuten und versuche es noch einmal.';
     expect(native(second)).toBe(t(second, 'The installation was stopped. An installation is already running on the server. Wait a few minutes and try again.'));
+    const busy = 'Auf dem Server läuft schon eine Installation. Warte ein paar Minuten und versuche es noch einmal.'; // provision.rs
+    expect(localError(busy)).toBe(t(busy, 'An installation is already running on the server. Wait a few minutes and try again.'));
   });
 
   it('names too little memory and an old macOS', () => {

@@ -627,17 +627,8 @@ fn app_update_install(
         {
             return Ok(());
         }
-        provision::can_update(server, &staged.join("Contents/Resources")).map_err(|reason| {
-            let what = lang::t(
-                "Es wurde nichts installiert, weil sich dein Server von hier nicht aktualisieren lässt.",
-                "Nothing was installed, because your server cannot be updated from here. Update it on the server itself first.",
-            );
-            if lang::t("de", "en") == "de" {
-                format!("{what} {reason}")
-            } else {
-                what.into()
-            }
-        })
+        provision::can_update(server, &staged.join("Contents/Resources"))
+            .map_err(|reason| provision::refusal(&reason, lang::english()))
     })?;
     if let Some(version) = state.updates.status()["version"].as_str() {
         let marker = update::server_marker(version, &marker);

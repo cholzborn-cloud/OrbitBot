@@ -81,8 +81,9 @@ find /tmp -maxdepth 1 -type d -user root \
 if id "$service_user" >/dev/null 2>&1; then
     find /tmp -maxdepth 1 -type d -user "$service_user" -name 'orbitbot-build.??????' -exec rm -rf -- {} + || true
 fi
-# The Mac app uploads as /opt/orbitbot-upload.lock, orbitbot-dist.staging and orbitbot-dist.tgz.part.
-rm -rf /opt/orbitbot /opt/orbitbot-dist /opt/orbitbot-dist.staging /opt/orbitbot-dist.tgz.part /opt/orbitbot-upload.lock
+# The Mac app uploads as /opt/orbitbot-upload.lock, orbitbot-dist.staging and orbitbot-dist.tgz.part, the last two with
+# the number of the upload behind them.
+rm -rf /opt/orbitbot /opt/orbitbot-dist /opt/orbitbot-dist.staging* /opt/orbitbot-dist.tgz.part* /opt/orbitbot-upload.lock
 rm -rf /etc/orbitbot /var/log/orbitbot-setup.log /run/orbitbot-setup.lock
 
 if id "$service_user" >/dev/null 2>&1; then

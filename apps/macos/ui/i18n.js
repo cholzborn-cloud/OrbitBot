@@ -143,7 +143,7 @@ const localError = (message, kind = 'local') => {
   const space = /^Die Installation ist abgebrochen\. Auf dem Server sind nur (\d+ [GM]B) frei\. OrbitBot braucht (\d+ [GM]B)\.$/.exec(line);
   if (space) return t(`OrbitBots Computer auf deinem Mac hat nur noch ${space[1]} frei. Er braucht ${space[2]}.`, `OrbitBot’s computer on your Mac has only ${space[1]} left. It needs ${space[2]}.`);
   if (/^Auf dem Server ist kein Speicherplatz mehr frei\./.test(line)) return t('OrbitBots Computer auf deinem Mac hat keinen Speicherplatz mehr frei.', 'OrbitBot’s computer on your Mac has no free space left.');
-  if (/^Die Installation ist abgebrochen\./.test(line)) return native(line);
+  if (/^(Die Installation ist abgebrochen|Auf dem Server läuft schon eine Installation)\./.test(line)) return native(line);
   if (/Apple-Chip|Apple silicon/.test(line)) return t('Du brauchst einen Mac mit Apple-Chip.', 'You need a Mac with Apple silicon.');
   if (/8 GB/.test(line)) return t('Dein Mac braucht mindestens 8 GB Arbeitsspeicher.', 'Your Mac needs at least 8 GB of memory.');
   if (/30 GB/.test(line)) return t('Auf deinem Mac müssen 30 GB frei sein.', 'Your Mac needs 30 GB of free storage.');
