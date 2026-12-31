@@ -4,6 +4,7 @@ import { hasNative, nativeInvoke, store, toast } from './app.js';
 import { t } from './i18n.js';
 
 let mac = null; // {supported, state: 'absent'|'installing'|'ready'|'error', progress, error}; null: not asked or unknown
+let again = 0;
 
 /** 'server' or 'mac', the setting `dictationOn`; null: not chosen yet. */
 export function dictationChoice() {
@@ -27,6 +28,10 @@ export async function refreshMacDictation() {
   if (!hasNative()) return null;
   const before = known(mac);
   try { mac = await nativeInvoke('dictation_state'); } catch { mac = null; }
+  // While a model loads or macOS asks about Apple's recognition, it goes on asking, whatever page is open: only so does the
+  // chat learn that this Mac can dictate now.
+  clearTimeout(again);
+  if (mac?.state === 'installing' || mac?.models?.some(model => ['loading', 'checking'].includes(model.state))) again = setTimeout(refreshMacDictation, 3000);
   if (known(mac) !== before) window.dispatchEvent(new CustomEvent('orbit:dictation'));
   return mac;
 }

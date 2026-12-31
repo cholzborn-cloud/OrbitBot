@@ -30,6 +30,28 @@ struct Worker {
 
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
+/// Why there is no whole text, and what was heard up to there; often nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub error: String,
+    pub so_far: String,
+}
+
+impl From<String> for Failed {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            so_far: String::new(),
+        }
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(error: &str) -> Self {
+        error.to_owned().into()
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -71,7 +93,7 @@ pub fn transcribe(
     wav: &Path,
     lang: Option<&str>,
     longest: Option<usize>,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     // Loading takes seconds, the work a small part of the recording's length; without a GPU a good part.
     let seconds = std::fs::metadata(wav).map_or(0, |file| file.len()) / (2 * RATE as u64);
@@ -83,7 +105,7 @@ pub fn transcribe(
     )
 }
 
-fn ask(program: &Path, model: &Path, request: &Value, limit: Duration) -> Result<String, String> {
+fn ask(program: &Path, model: &Path, request: &Value, limit: Duration) -> Result<String, Failed> {
     let mut slot = WORKER.lock().unwrap_or_else(|e| e.into_inner());
     if slot
         .as_mut()
@@ -101,18 +123,21 @@ fn ask(program: &Path, model: &Path, request: &Value, limit: Duration) -> Result
         .write_all(request.as_bytes())
         .map_err(|e| e.to_string())
         .and_then(|()| worker.from.recv_timeout(limit).map_err(|e| e.to_string()))
-        .and_then(|line| serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()));
-    match answer {
-        Ok(answer) => match answer["text"].as_str() {
-            Some(text) => Ok(text.trim().into()),
-            None => Err(answer["error"].as_str().unwrap_or("no text").into()),
-        },
-        Err(error) => {
-            // Crashed or stuck: the next recording gets a new process.
-            *slot = None;
-            Err(error)
-        }
+        .and_then(|line| serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()))
+        .map_err(Failed::from)
+        .and_then(|answer| match answer["text"].as_str() {
+            Some(text) => Ok(text.trim().to_owned()),
+            None => Err(Failed {
+                error: answer["error"].as_str().unwrap_or("no text").into(),
+                so_far: answer["partial"].as_str().unwrap_or_default().trim().into(),
+            }),
+        });
+    if answer.is_err() {
+        // Crashed, stuck or failed: the next recording gets a new process. A GPU that failed once stays failed
+        // in the old one.
+        *slot = None;
     }
+    answer
 }
 
 /// Ends the helper process, if one runs; with a model only one that has loaded it.
@@ -179,6 +204,37 @@ fn pieces(mut sound: &[f32], longest: usize) -> Vec<&[f32]> {
     all
 }
 
+/// The text of all pieces. `hear_one` gives the text of a piece, or an error with the part it still has: a piece that
+/// the model broke off counts with its part, and the next one follows. An error without a part ends it.
+fn gather(
+    cut: &[&[f32]],
+    mut hear_one: impl FnMut(&[f32]) -> Result<String, (String, Option<String>)>,
+) -> Result<String, Failed> {
+    let mut text = Vec::new();
+    let mut first = None;
+    for &piece in cut {
+        // What is left after the last cut can be too short to be speech.
+        if piece.len() < RATE / 10 {
+            continue;
+        }
+        let heard = match hear_one(piece) {
+            Ok(heard) => heard,
+            Err((error, part)) => {
+                first = first.or(Some(error));
+                let Some(part) = part else { break };
+                part
+            }
+        };
+        text.push(heard.trim().to_owned());
+    }
+    text.retain(|piece| !piece.is_empty());
+    let so_far = text.join(" ");
+    match first {
+        None => Ok(so_far),
+        Some(error) => Err(Failed { error, so_far }),
+    }
+}
+
 /// Canary writes "Ich komme ." in German: the space before a mark at the end of a word goes.
 fn close_marks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -206,7 +262,7 @@ pub fn serve(model: &Path) {
     while let Ok(line) = requests.recv_timeout(IDLE) {
         let answer = match hear(&mut hears, model, &line) {
             Ok(text) => json!({ "text": text }),
-            Err(error) => json!({ "error": error }),
+            Err(Failed { error, so_far }) => json!({ "error": error, "partial": so_far }),
         };
         let mut out = std::io::stdout().lock();
         if writeln!(out, "{answer}")
@@ -223,7 +279,7 @@ fn hear(
     hears: &mut Option<transcribe_cpp::Session>,
     model: &Path,
     line: &str,
-) -> Result<String, String> {
+) -> Result<String, Failed> {
     let request: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let wav = request["wav"].as_str().ok_or("no recording")?;
     let sound = samples(&std::fs::read(wav).map_err(|e| e.to_string())?)?;
@@ -246,26 +302,27 @@ fn hear(
     let longest = request["longest"]
         .as_u64()
         .map_or(usize::MAX, |s| s as usize * RATE);
-    let mut text = Vec::new();
-    for piece in pieces(&sound, longest) {
-        // What is left after the last cut can be too short to be speech.
-        if piece.len() >= RATE / 10 {
-            let heard = session.run(piece, &options).map_err(|e| e.to_string())?;
-            text.push(heard.text.trim().to_owned());
-        }
-    }
-    text.retain(|piece| !piece.is_empty());
-    let text = text.join(" ");
+    let heard = gather(&pieces(&sound, longest), |piece| {
+        session
+            .run(piece, &options)
+            .map(|heard| heard.text)
+            .map_err(|e| (e.to_string(), e.partial().map(|part| part.text.clone())))
+    });
     // Only for a model that is told the language, German or English: French wants its space before "?".
-    Ok(if options.language.is_some() {
-        close_marks(&text)
-    } else {
-        text
-    })
+    if options.language.is_none() {
+        return heard;
+    }
+    match heard {
+        Ok(text) => Ok(close_marks(&text)),
+        Err(Failed { error, so_far }) => Err(Failed {
+            error,
+            so_far: close_marks(&so_far),
+        }),
+    }
 }
 
 #[cfg(not(target_arch = "aarch64"))]
-fn hear(_: &mut Option<()>, _: &Path, _: &str) -> Result<String, String> {
+fn hear(_: &mut Option<()>, _: &Path, _: &str) -> Result<String, Failed> {
     Err("needs an Apple chip".into())
 }
 
@@ -340,6 +397,45 @@ mod tests {
         }
     }
 
+    /// A GPU that failed once stays failed in its process: only a new one hears again.
+    #[test]
+    fn a_helper_that_answers_with_an_error_is_replaced() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        stop(None);
+        let seen =
+            std::env::temp_dir().join(format!("orbitbot-worker-seen-{}", std::process::id()));
+        let _ = std::fs::remove_file(&seen);
+        let program = script(
+            "failed",
+            &format!(
+                "answer='{{\"text\":\"Da.\"}}'\n\
+                 [ -e '{0}' ] || answer='{{\"error\":\"no\",\"partial\":\" Bis hier. \"}}'\n\
+                 : > '{0}'\n\
+                 while read -r line; do echo \"$answer\"; done",
+                seen.display()
+            ),
+        );
+        let ask = || {
+            ask(
+                &program,
+                Path::new("/m"),
+                &json!({}),
+                Duration::from_secs(10),
+            )
+        };
+        let failed = Failed {
+            error: "no".into(),
+            so_far: "Bis hier.".into(),
+        };
+        assert_eq!(ask(), Err(failed));
+        assert!(WORKER.lock().unwrap().is_none());
+        assert_eq!(ask(), Ok("Da.".into()));
+        stop(None);
+        for file in [program, seen] {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     /// Deleting a model while it works waits for the answer, then nothing holds the file any more.
     #[test]
     fn deleting_waits_for_the_recording_at_work() {
@@ -374,6 +470,32 @@ mod tests {
         assert_eq!(cut.concat(), sound);
         assert_eq!(pieces(&sound, usize::MAX).len(), 1);
         assert_eq!(pieces(&[], 30 * RATE).len(), 1);
+    }
+
+    #[test]
+    fn a_piece_that_breaks_off_does_not_take_the_others_along() {
+        let sound = [0.0f32; RATE];
+        // The last one is too short to be speech and is not heard at all.
+        let cut = [&sound[..], &sound[..], &sound[..], &sound[..10]];
+        let heard = |second: Result<String, (String, Option<String>)>| {
+            let mut answers = [Ok(" Eins. ".into()), second, Ok("Drei.".into())].into_iter();
+            gather(&cut, |_| answers.next().unwrap())
+        };
+        assert_eq!(heard(Ok("Zwei.".into())), Ok("Eins. Zwei. Drei.".into()));
+        assert_eq!(heard(Ok(" ".into())), Ok("Eins. Drei.".into()));
+        let failed = |so_far: &str| {
+            Err(Failed {
+                error: "stop".into(),
+                so_far: so_far.into(),
+            })
+        };
+        // With what the model still had of the piece, and on to the next one.
+        assert_eq!(
+            heard(Err(("stop".into(), Some("Zwei".into())))),
+            failed("Eins. Zwei Drei.")
+        );
+        // An error of the model itself: what was heard before it stays.
+        assert_eq!(heard(Err(("stop".into(), None))), failed("Eins."));
     }
 
     #[test]

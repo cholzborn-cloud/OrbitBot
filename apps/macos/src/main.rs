@@ -764,7 +764,7 @@ fn dictation_remove(
     state: tauri::State<'_, AppState>,
 ) -> Result<Value, String> {
     guard(&webview, &state, "dictation_remove")?;
-    update_prefs(&state, |prefs| prefs.dictation_off = true)?;
+    update_prefs(&state, prefs::Prefs::switch_apple_off)?;
     Ok(dictation_now(&state))
 }
 
@@ -811,8 +811,8 @@ fn dictation_model(
     guard(&webview, &state, "dictation_model")?;
     let store = speech_store()?;
     match (action.as_str(), speech_models::find(&id)) {
-        ("use", None) if id == "apple" => {
-            update_prefs(&state, |prefs| prefs.speech_model.clear())?;
+        ("use", None) if id == prefs::APPLE => {
+            update_prefs(&state, |prefs| prefs.speech_model = id)?;
             speech_worker::stop(None);
         }
         ("use", Some(model)) if store.ready(model).is_some() => {
@@ -821,10 +821,9 @@ fn dictation_model(
         ("load", Some(model)) => {
             if store.claim(model) {
                 std::thread::spawn(move || {
-                    // The first model is what the user wanted to dictate with; another one waits for "Use".
-                    let state = app.state::<AppState>();
-                    if store.load(model) && speech_model(&state).is_empty() {
-                        let _ = update_prefs(&state, |prefs| prefs.speech_model = id);
+                    if store.load(model) {
+                        let state = app.state::<AppState>();
+                        let _ = update_prefs(&state, |prefs| prefs.speech_model_loaded(id));
                     }
                 });
             }

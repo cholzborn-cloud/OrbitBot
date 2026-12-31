@@ -31,11 +31,15 @@ pub struct Prefs {
     pub automation: std::collections::BTreeMap<String, bool>,
     /// The user removed dictation on this Mac (`dictation.rs`).
     pub dictation_off: bool,
-    /// The downloaded speech model in use (`speech_models.rs`); empty: Apple's recognition.
+    /// The downloaded speech model in use (`speech_models.rs`). Empty: never chosen, Apple's recognition;
+    /// [`APPLE`]: Apple chosen on purpose, a new model waits for "Use".
     pub speech_model: String,
     /// The figure of the main Orbi last seen: the menu bar shows it before and without a connection.
     pub menu_figure: String,
 }
+
+/// Apple's recognition as a choice of its own, no id of a downloadable model.
+pub const APPLE: &str = "apple";
 
 /// The server UI starts dark; so do the app's windows until the settings say otherwise.
 pub const DEFAULT_THEME: &str = "dark";
@@ -54,6 +58,23 @@ impl Prefs {
     /// The mirrored theme; a missing or unknown value means the default.
     pub fn theme(&self) -> &'static str {
         parse_theme(&self.theme).unwrap_or(DEFAULT_THEME)
+    }
+
+    /// A speech model is downloaded and checked. The first one is what the user wanted to dictate with; after a
+    /// choice, also of Apple, it waits for "Use".
+    pub fn speech_model_loaded(&mut self, id: String) {
+        if self.speech_model.is_empty() {
+            self.speech_model = id;
+        }
+    }
+
+    /// Apple's recognition is switched off, and with it the choice of Apple: else the next model would wait for
+    /// "Use" while nothing dictates.
+    pub fn switch_apple_off(&mut self) {
+        self.dictation_off = true;
+        if self.speech_model == APPLE {
+            self.speech_model.clear();
+        }
     }
 }
 
@@ -135,6 +156,37 @@ mod tests {
         assert_eq!(prefs.theme(), DEFAULT_THEME);
         let old: Prefs = serde_json::from_str(r#"{"appIcon":"dark"}"#).unwrap();
         assert_eq!(old.theme(), DEFAULT_THEME);
+    }
+
+    #[test]
+    fn a_new_speech_model_is_used_only_when_none_was_chosen() {
+        for (chosen, after) in [
+            ("", "canary-180m-flash"),
+            (APPLE, APPLE),
+            ("parakeet-ultra", "parakeet-ultra"),
+        ] {
+            // As it comes back from the file.
+            let stored = serde_json::json!({ "speechModel": chosen }).to_string();
+            let mut prefs: Prefs = serde_json::from_str(&stored).unwrap();
+            prefs.speech_model_loaded("canary-180m-flash".into());
+            assert_eq!(prefs.speech_model, after);
+            let stored = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<Prefs>(&stored).unwrap(), prefs);
+        }
+        assert!(crate::speech_models::find(APPLE).is_none());
+    }
+
+    #[test]
+    fn switching_apple_off_forgets_only_the_choice_of_apple() {
+        for (chosen, after) in [(APPLE, ""), ("", ""), ("parakeet-ultra", "parakeet-ultra")] {
+            let mut prefs = Prefs {
+                speech_model: chosen.into(),
+                ..Prefs::default()
+            };
+            prefs.switch_apple_off();
+            assert!(prefs.dictation_off);
+            assert_eq!(prefs.speech_model, after);
+        }
     }
 
     #[test]
