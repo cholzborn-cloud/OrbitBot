@@ -11,6 +11,196 @@
 - The update has a new look: the button in the sidebar says **Update**, and its card shows right away what is new, how far the
   download is, and one button to update
 
+### Fixed
+
+- Dates at the start of several lines, such as "3. Januar" and "7. Januar", now show their own day in the chat and keep it in
+  previews
+- Code blocks inside a list are now shown as code, with their indentation and a copy button
+- File names with umlauts, such as "Prüfung.pdf", are no longer cut apart
+- Short code with a slash, such as `origin/main`, `/compact` or `1/2`, is now shown in full instead of only its last part
+- A code block whose first line carries extra details, such as a title, no longer turns the rest of the answer into code
+- With the same chat open in two tabs, sending, replying or attaching in one no longer silently removes the files attached in
+  the other
+- Groups: If you tap an answer on a question card and write something else right away, the Orbi still finishes the job the
+  answer belongs to
+- Groups: When two Orbis each ask about their own part and you type one answer for both, both finish their part
+- Groups: After you stop a group, your next message goes to everyone again and no longer counts as the answer to a question
+  card of the stopped work
+- Groups: If you tap an answer on a card after a stop and then pause that Orbi, it goes on with your answer when you resume
+  it
+- Groups: While a question card waits for you, a side question to another Orbi no longer starts the part that depends on your
+  answer
+- Groups: Your answer to a question card of a group routine is kept when you pause the Orbi, and it goes on after you resume
+  it
+- When an Orbi you handed work to fails, runs out of time or is stopped, what it had already sent still reaches the Orbi that
+  asked
+- A mail to more than 50 people goes to all of them: drafts are never cut any more, and one that is too large (over 500
+  recipients per field) is refused with a clear message
+- Stopping a handoff closes only the approval cards that belong to it; cards for something you asked that Orbi yourself stay
+  open
+- Files with spaces or brackets in their name, such as "Invoice (1).pdf", now travel from one Orbi to another
+- An Orbi is told which files did not come along in a handoff (over 25 MB, or more than 10), instead of missing them without
+  a word
+- Handoffs that were waiting when the server was off or the Mac slept no longer expire right after the start
+- When your Mac was away, an Orbi now keeps its promise to go on once the Mac is back, also when it asked another Orbi in the
+  same chat
+- A plan that waits for your Mac is no longer dropped after 12 hours
+- An Orbi is no longer told to go on while its question to you is still open or the next step is yours
+- A plan is no longer forgotten when work for another Orbi or a group was waiting behind it
+- “Clear chat” no longer claims that the Orbi is working when only the rest of a finished request to another Orbi was left
+- In a very long chat, a second message sent while the Orbi waits for its quiet summary no longer throws that summary away;
+  the Orbi finishes it and then answers both messages
+- While an Orbi waits for the summary of a very long chat, the chat shows at once that it is working, with the stop button
+- "Forget that" now works in groups: a forgotten message is no longer repeated to the members as earlier history, and the
+  notes of all members about it are removed
+- When a provider reports a usage limit without a time, the chat keeps one line with the current time instead of adding a new
+  one on every try
+- The button to go on with another program no longer stays in the chat when the limit ended while OrbitBot was closed
+- The end of a usage limit no longer changes a "How do we go on?" card in the same chat
+- The button to go on with another program now also appears when another Orbi has to wait longer for the same program
+- With RUN_TIMEOUT_MINUTES set, the next run starts only after the timed-out one has ended on the computer, or after 30
+  seconds at the latest
+- A change in the app that you allow hours later now goes through: your yes counts for an hour from the moment you give it,
+  and the same card no longer appears twice
+- In "Auto", a change an Orbi makes in the app is reviewed once instead of twice, so it no longer gets stuck without a card
+- "Always allow" is only offered on approval cards where it really spares you the next card. It is gone from clicks on the
+  Mac screen, changes in the app and page loads after private data was read
+- When an Orbi asks for several approvals at once and one item is wrong, the error now names the right item, so its card
+  reaches you sooner
+- The browser guard now also asks before final order buttons such as "Place your order", "Jetzt bestellen", "Jetzt zahlen"
+  and "Submit payment"
+- Moving money at a payment service now also asks when the Orbi uses `curl -sX POST` without data or HTTPie (`http`, `https`,
+  `xh`)
+- Publishing or deleting behind a tool that brings the keys (`doppler run --`, `aws-vault exec … --`, `dotenv --`,
+  `cross-env`, `mise exec --` and similar) now asks like the command alone
+- Searching for words such as "unlink" or "truncate" with grep or rg behind `xargs`, `timeout` or `time` no longer brings a
+  deletion card
+- A login saved with a website such as "otto.de", without https://, can now be used to sign in. Entries saved before work too
+- Logins from 1Password no longer stop when the website sends the browser on to www. or to its own sign-in subdomain
+- If 1Password fails or its key has expired, the chat now says so above the secure form instead of only claiming that nothing
+  is saved
+- If several 1Password items have the same title, OrbitBot takes the one that belongs to the website
+- When a website refuses a login, your Orbi now points you to the vault to correct it and tells you not to write the password
+  in the chat
+- Spaces around copied user names and keys are no longer saved, and a key saved with one is still hidden in command output
+- Two open pay cards at the same shop: a card whose checkout was replaced by a newer purchase no longer pays that other
+  purchase. It closes, nothing is paid, and the Orbi puts the purchase together again with a new pay card
+- "Not now" after the server has already clicked Pay no longer shows the order as not ordered. It is marked as unclear, and
+  you can still say that it was paid
+- Card details no longer stay in a shop's form when the shop only changes the page address after the click: the fields are
+  emptied before the Orbi goes on
+- If the Orbi looked at another page of the shop in the meantime, paying from the card opens the checkout again instead of
+  asking you to pay on the screen
+- A price watch for a size or colour now follows exactly that one, also when the shop lists sizes as separate offers or
+  products; a half size such as 42.5 no longer counts as 42
+- A price watch for a link to one variant now watches that variant instead of the cheapest one on the page
+- The price watch now reads the same prices as the product card, so fewer pages are rejected as unreadable and members'
+  prices no longer count
+- A sold-out article no longer reports a price hit; you hear about it once it can be bought at that price
+- Very large shop pages can now be watched, and an address that only redirects in a loop is refused right away
+- Reading several large shop pages at once no longer fails as a whole
+- Place cards no longer take the phone number, website, opening hours or map point of another place just because both names
+  share a word such as "Pizzeria"
+- Several places recommended from the same article no longer all show each other's photos
+- A card that is sent a second time no longer stores its pictures again
+- A place without readable opening hours no longer says "Open" for good: an hour after the card was shown the claim is gone
+- The assistant no longer searches for photos of places beyond the twelfth, which the card could not show anyway
+- A weekday named together with a date ("Saturday, 9 January") or with "next week" now means that day on place and weather
+  cards, not simply the next such weekday
+- "Reserve a table" no longer offers times on holidays or dates when the place is closed, and uses the holiday hours where
+  they differ
+- Place cards take holidays into account when they say when a place opens next, and for opening hours that run past midnight
+- "Today" and "Tomorrow" in an open chat now move on at midnight
+- A Mac that does not allow access to Calendar or Reminders no longer hides the appointments of a calendar card, so the
+  reminder before an appointment still comes
+- If you send a lot of mail, Orbi no longer asks about older mails as unanswered when your reply has simply dropped out of
+  the list it reads
+- The note that the mail limit is full now appears at most once in six hours instead of every few minutes
+- Changing the mail trigger of a routine no longer blocks chat messages, question cards and other routines while the mailbox
+  check is slow
+- Showing an Orbi a task no longer gets stuck when your new message arrives while its browser is still opening
+- If nobody shows up for a lesson and no page was opened, the Orbi is no longer told that you showed it the task
+- Tapping "Gerade nicht" on a lesson no longer makes the job you asked for disappear: the Orbi carries on or tells you what
+  is missing
+- Ending a lesson no longer marks another open "your turn" card as done
+- Searching your notes now shows the part of a long line that contains the word you searched for
+- Forms in a page an Orbi built (a quiz, a to-do list, a calculator) work in the preview in Chrome, Edge and on Android too:
+  Enter and the button reach the page. Nothing is ever sent anywhere
+- A click on a link to another site or file in the preview leaves the page as it is and says that the preview loads nothing
+  from the internet, instead of showing the browser's error page and starting the page again
+- In the Mac app, "Open with" shows its menu in full screen too; before, the page vanished and no menu appeared
+- An HTML file made of very many short comments no longer blocks the server when its preview opens
+- Straight on a Mac, an Orbi's browser now stays open for 30 minutes when a login waits for a code or a confirmation on your
+  phone, so the page is still there when you answer
+- Pause, Stop or a new message now also ends a login that is being filled in: nothing more is typed or pressed, and no new
+  browser opens
+- When a login form does not accept the password, OrbitBot removes it from the page before the Orbi looks at it again
+- The sidebar keeps showing "Needs you" while a question is still open, even when another card arrives in the same chat
+- A routine that finds nothing no longer leaves its instruction as a group's latest message, moves the group up or brings it
+  back from the archive
+- A group's preview and place in the sidebar no longer jump back when an older message is updated
+- The look you choose during setup stays until setup is saved or closed
+- Pressing Enter after clicking into the “See everything new” window no longer restarts the app when the last Orbi finishes
+- “Update” no longer locks the app while an even newer version downloads in the background; the card shows the progress
+  instead
+- The message “The update did not work” now stays until you act on it, even while the app loads that version again
+- In the browser, a click on an approval tile is no longer lost when the page redraws while you press
+- In windows and settings, Tab now reaches rows that fold open, such as "More" in a routine, so they can be used without a
+  mouse
+- On a product page, Tab no longer gets stuck before "Buy now"
+- When saving in a window fails, the keyboard focus returns to the button and Tab stays inside the window
+- On a Mac without a container, when OrbitBot ends an Orbi for using too much memory or too many programs, the chat now says
+  so and suggests splitting the task, instead of saying the computer cannot be reached
+- In the English app, a price watch that is blocked by the shop or gets error pages now says so in English
+- In the English app, the card that asks for the 1Password service account key now has an English title
+- A finished dictation no longer pulls the keyboard out of the settings, a dialog or another chat into the message box
+- The microphone appears in the chat as soon as a speech model has finished downloading, even if Settings were closed
+  meanwhile
+- “Use”, “Set up” and “Turn off” show their effect at once while another speech model is downloading
+- Settings no longer jump back to the top when a page updates, and the “Mac” page can be scrolled while a model downloads
+- Setting up Apple speech recognition no longer switches dictation from the server to the Mac; “Use” does that
+- After an error in a speech model, the next recording starts it fresh instead of failing again and again
+- If a speech model stops in the middle of a long recording and Apple's recognition cannot step in, you now get the text
+  recognised so far with a note, instead of only an error
+- If you chose Apple's speech recognition, a newly downloaded model now waits until you click "Use"
+- Large files that an Orbi puts on a USB stick or an external drive (exFAT, FAT) are no longer copied a second time at the
+  end, so they need their space only once and no longer end up there twice
+- Orbis should now be able to save files on network drives that do not offer Apple's full disk sync (many NAS and Windows
+  shares)
+- When an Orbi replaces a file on your Mac, the file keeps its permissions: scripts still start and private files stay
+  private
+- If you move or delete the folder of a delivered file on your Mac before OrbitBot has tidied up, the transfer now ends with
+  the right reason instead of retrying forever, and the Orbi keeps its copy
+- Setting up a new server: when the network breaks off during the upload, the next try works right away instead of hanging
+  without a message
+- Setting up OrbitBot's own computer on the Mac: the first download of Ubuntu now shows its progress and goes on by itself
+  after a short network break. On macOS before 26, a broken download is no longer reported as a Mac that is too old
+- When an app update is refused because of the server, the English message now names the real reason: the server does not
+  answer, or it has too little free space
+- Quitting OrbitBot while its own computer is still starting now shuts that computer down, too, instead of leaving it running
+  without the app
+- Your own command-based MCP servers built with the Python SDK now finish their tool calls instead of stopping halfway
+- A command-based MCP server started through npx no longer stays behind after each call
+- A valid Codex API key is no longer shown as rejected because an old ChatGPT sign-in ran out
+- Disconnecting an account whose sign-in is still open now lets its card in the chat offer a new link
+- Setting up a server no longer gets stuck when one of its package sources is unreachable: after a minute of trying, OrbitBot
+  goes on with the sources that work
+- Dictation you removed from the server stays removed: an update no longer installs it again and frees the space an earlier
+  update took for it
+- Before the Mac app updates itself, it now checks the free space on the server more closely, so it no longer ends up newer
+  than a server that has no room for the update
+- The note that the update of the programs waits for room disappears as soon as a later update has installed them
+- When an Orbi deletes another Orbi that still had an open or unclear order, a line in its chat now names the shop and tells
+  you to check your bank or the order mail
+- Deleting an Orbi now also ends its open plan in a group when nobody else is working there, so the group chat can be cleared
+  right away
+- When the disk is full, the nightly memory upkeep no longer asks the model again every ten minutes
+- When an Orbi's file list cannot be read, the tidying of old copies now leaves all of its files alone instead of deleting
+  files of the chat
+- Forms in a web page an Orbi built now work in the preview, for example a to-do list or a booking form
+- A click on a link in the preview no longer leaves a white page; the preview says that links do not open there
+- The chat list shows the subject of a mail draft or the name of a file instead of the Orbi's job
+
 ## [0.5.17] - 2026-12-30
 
 ### Added
