@@ -53,6 +53,31 @@ test('all routines from search: inspect, pause and edit across Orbis without swi
   }
 });
 
+test('the open overview follows a renamed Orbi, a deleted group and a deleted Orbi', async ({ page, request }) => {
+  const bots = [];
+  for (const name of ['Folgea', 'Folgeb']) bots.push(await (await request.post('/api/bots', { data: { name, harness: 'claude' } })).json());
+  const group = await (await request.post('/api/groups', { data: { name: 'Folgegruppe', members: bots.map(bot => bot.id) } })).json();
+  try {
+    const made = await (await request.post(`/api/bots/${bots[0].id}/routines`, { data: { name: 'Folgelauf', instruction: 'Hallo', cron: '15 9 * * *', groupId: group.id } })).json();
+    await page.reload();
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:all-routines', { detail: {}, cancelable: true })));
+    const row = page.locator(`#rtAll [data-routine="${made.id}"]`);
+    await expect(row).toContainText('Folgea');
+    await expect(row).toContainText('Gruppe Folgegruppe');
+    await expect.poll(async () => (await (await request.get('/api/bots')).json()).some(bot => bot.working)).toBe(false); // a run that ends reads the list anyway
+    await request.patch(`/api/bots/${bots[0].id}`, { data: { name: 'Folgeneu' } });
+    await expect(row).toContainText('Folgeneu');
+    await request.delete(`/api/groups/${group.id}`);
+    await expect(row).not.toContainText('Folgegruppe');
+    await request.delete(`/api/bots/${bots[0].id}`);
+    await expect(row).toHaveCount(0);
+  } finally {
+    await request.delete(`/api/groups/${group.id}`);
+    for (const bot of bots) await request.delete(`/api/bots/${bot.id}`);
+  }
+});
+
 test('a partial overview offers retry, lists purchase limits and revokes only after confirmation', async ({ page, request }) => {
   const [first] = await (await request.get('/api/bots')).json();
   const other = await (await request.post('/api/bots', { data: { name: 'Einkaufshelfer', harness: 'claude' } })).json();
@@ -69,6 +94,8 @@ test('a partial overview offers retry, lists purchase limits and revokes only af
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:all-routines')));
     await expect(page.locator('#rtAll [role="alert"]')).toContainText(other.name);
     await expect(page.locator('#rtAll .rt-empty')).toHaveCount(0);
+    // The end of the new Orbi's greeting reads the list too: it would take the button away before the press.
+    await expect.poll(async () => (await (await request.get('/api/bots')).json()).some(bot => bot.working)).toBe(false);
     offline = false;
     await page.locator('#rtAll [data-retry]').click();
     const row = page.locator('#rtAll [data-routine="coffee"]');

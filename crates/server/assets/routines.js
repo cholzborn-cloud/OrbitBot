@@ -898,7 +898,10 @@ function initRoutines() {
     // the last turn of a group discussion.
     if (!overview) return;
     if (value.type === 'routinesChanged' || (value.type === 'status' && !value.working) || (value.type === 'message' && value.message?.role === 'routine') || (value.type === 'groupMessage' && value.message?.routine)
-      || (value.type === 'group' && overview.routines.some(item => item.groupId === value.group?.id))) refreshOverview();
+      || (value.type === 'group' && overview.routines.some(item => item.groupId === value.group?.id))
+      || (value.type === 'groupDeleted' && overview.routines.some(item => item.groupId === value.groupId))
+      || (value.type === 'botDeleted' && overview.routines.some(item => item.botId === value.botId))) refreshOverview();
+    else if (value.type === 'bot') renderOverview(); // a new name or look; drawn only when something changed
   });
   window.addEventListener('orbit:resync', () => { polled.clear(); refreshOverview(); }); // the stream was down: the list may be stale
   window.addEventListener('orbit:all-routines', event => { event.preventDefault(); openOverview(event.detail?.routineId); });
