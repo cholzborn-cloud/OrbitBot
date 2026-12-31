@@ -191,6 +191,8 @@ const MONEY: &[&str] = &[
     "shop pay",
     "amazon pay",
     "complete order",
+    "complete payment",
+    "submit payment",
     "order now",
     "reservierung",
 ];

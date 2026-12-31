@@ -545,6 +545,8 @@ const ASKED: &[(RiskReason, &[&str])] = &[
             "Donate",
             "Add payment method",
             "Complete order",
+            "Complete payment",
+            "Submit payment",
         ],
     ),
     (
