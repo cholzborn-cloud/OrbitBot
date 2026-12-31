@@ -69,8 +69,10 @@ function appleRow(ui, apple, here) {
 
 let trial = null; // {step: 'asking'|'recording'|'working'|'done'|'error', rec, stream, start, text, by, seconds, note, problem}
 let repaint = () => {};
+let onThisMac = true; // the page as last drawn: dictation happens here, not on the server
 
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+export const secondsText = seconds => (seconds === 1 ? t('1 Sekunde', '1 second') : t(`${formatNumber(seconds, { locale })} Sekunden`, `${formatNumber(seconds, { locale })} seconds`));
 const spoken = () => Math.floor((Date.now() - trial.start) / 1000);
 
 /** The large round button records and stops; what it heard stands right under it. */
@@ -82,7 +84,7 @@ function stage(ui, mac, here) {
   // Not `disabled` while it waits: that would drop the keyboard focus.
   const mic = `<button type="button" class="dm-mic" id="dictation-try" data-action="dictation-try" aria-label="${esc(name)}" title="${esc(name)}" ${ready ? '' : 'disabled'} ${waits ? 'aria-disabled="true" aria-busy="true"' : ''}>${waits ? loadingRing(24) : svg(step === 'recording' ? 'stop' : 'mic', 28)}</button>`;
   const active = mac.models.find(model => model.active)?.name || (mac.apple.state === 'ready' ? t('Apple-Spracherkennung', 'Apple speech recognition') : '');
-  const facts = step === 'done' ? [trial.by, t(`${formatNumber(trial.seconds, { locale })} Sekunden`, `${formatNumber(trial.seconds, { locale })} seconds`)].filter(Boolean).join(' · ') : '';
+  const facts = step === 'done' ? [trial.by, secondsText(trial.seconds)].filter(Boolean).join(' · ') : '';
   const words = {
     recording: () => `<span class="dm-live"><span class="chat-wave" aria-hidden="true">${'<i></i>'.repeat(32)}</span><small data-clock>${clock(spoken())}</small></span>`,
     asking: () => `<b role="status">${esc(name)}</b>`,
@@ -183,6 +185,7 @@ const licence = model => model.licenseUrl ? `<a href="${esc(model.licenseUrl)}" 
 /** The try and the models. `paint` draws the page again; without `here` the server is in use and "Use" changes to this Mac. */
 export function modelsHtml(ui, mac, paint, here = true) {
   repaint = paint;
+  onThisMac = here;
   const chosen = mac.models.some(model => model.active) || mac.models.some(model => ['loading', 'checking'].includes(model.state));
   const rows = mac.models.map(model => modelRow(ui, model, model.recommended && !chosen, here)).join('');
   const credits = mac.models.map(model => `<a href="${esc(model.url)}" target="_blank" rel="noopener noreferrer">${esc(model.name)}</a> (${esc(model.by)}${model.base ? esc(t(`, auf Basis von ${model.base}`, `, based on ${model.base}`)) : ''}, ${licence(model)})`).join(', ');
@@ -207,6 +210,18 @@ export function showProgress(content, mac) {
   }
 }
 
+const appleReady = () => macDictation()?.apple?.state === 'ready';
+/** What turning Apple off means here: with a downloaded model in use dictation goes on. */
+export function appleOffWords() {
+  const active = macDictation()?.models?.find(model => model.active);
+  return {
+    title: t('Apple-Spracherkennung ausschalten?', 'Turn off Apple speech recognition?'),
+    text: `${!onThisMac ? '' : active ? t(`Du diktierst weiter mit ${active.name}. Fällt es aus, springt Apple nicht mehr ein. `, `You keep dictating with ${active.name}. If it fails, Apple no longer steps in. `)
+      : t('Danach kannst du hier nicht mehr diktieren, bis du ein Modell benutzt. ', 'You then cannot dictate here until you use a model. ')}${t('Du kannst sie jederzeit wieder einrichten.', 'You can set it up again at any time.')}`,
+    confirm: t('Ausschalten', 'Turn off'),
+  };
+}
+
 /** The buttons of the page. `chooseMac` makes this Mac the place of dictation. */
 export async function dictationAction(action, id, { reload, chooseMac }) {
   if (!hasNative()) return;
@@ -221,7 +236,7 @@ export async function dictationAction(action, id, { reload, chooseMac }) {
         run: () => nativeInvoke('dictation_model', { id, action: what }),
         title: part ? t('Angefangenen Download verwerfen?', 'Discard the started download?') : t(`${model.name} löschen?`, `Delete ${model.name}?`),
         text: part ? t('Beim nächsten Mal lädt das Modell von vorn.', 'Next time the model loads from the start.')
-          : model.active ? t('Danach diktierst du mit Apple. Du kannst das Modell jederzeit wieder laden.', 'You then dictate with Apple. You can download the model again at any time.')
+          : model.active && onThisMac ? `${appleReady() ? t('Danach diktierst du mit Apple.', 'You then dictate with Apple.') : t('Danach kannst du hier nicht mehr diktieren, bis du ein anderes Modell wählst oder Apple einrichtest.', 'You then cannot dictate here until you choose another model or set up Apple.')} ${t('Du kannst das Modell jederzeit wieder laden.', 'You can download the model again at any time.')}`
             : t('Du kannst das Modell jederzeit wieder laden.', 'You can download the model again at any time.'),
         confirm: part ? t('Verwerfen', 'Discard') : t('Löschen', 'Delete'), danger: true,
       });

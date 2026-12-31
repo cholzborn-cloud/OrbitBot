@@ -172,6 +172,7 @@ test('settings: the default is one of three tiles, the Orbis show it as "Standar
   await expect.poll(() => state.sent.length).toBe(2);
   expect(state.sent[1]).toEqual({ approvalMode: null });
   await expect(own(page)).toHaveCount(0); // back to the standard: the row goes
+  await expect(page.locator('#sec-add')).toBeFocused(); // and the keyboard goes on from the line below it
   // Escape folds the picker before it closes the settings.
   await page.locator('#sec-add').click();
   await expect(page.locator('#sec-add')).toBeFocused();
@@ -190,6 +191,32 @@ test('settings: the default is one of three tiles, the Orbis show it as "Standar
   await expect(page.locator('#settingsContent > .st-error')).toBeVisible();
   await expect(standard).toHaveAttribute('data-mode', 'all');
   expect(state.errors).toEqual([]);
+});
+
+test('settings: an own rule set in another window gets its row here, and loses it again', async ({ page, request }) => {
+  const before = (await (await request.get('/api/bots')).json()).find(item => item.id === bot.id);
+  await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: null } });
+  try {
+    await page.goto('/');
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await settings(page);
+    await expect(page.locator('#sec-apps')).toBeVisible(); // the page has loaded all it needs
+    await expect(own(page)).toHaveCount(0);
+    await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: 'all' } });
+    await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Alles erlauben');
+    await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: null } });
+    await expect(own(page)).toHaveCount(0);
+    // The same for a rule that was chosen in this window.
+    await pick(page);
+    const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(`/api/bots/${bot.id}`));
+    await chooseOption(page, `#approval-${bot.id}`, 'all');
+    await saved;
+    await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Alles erlauben');
+    await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: null } });
+    await expect(own(page)).toHaveCount(0);
+  } finally {
+    await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: before.approvalModeOwn ? before.approvalMode : null } });
+  }
 });
 
 test('settings: the arrow keys only move along the three modes, Space chooses, and the full sentence follows', async ({ page }) => {

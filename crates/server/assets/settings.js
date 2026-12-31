@@ -18,7 +18,7 @@ import { HARNESS_ORDER, harnessName, modelName, APPROVAL_MODES, approvalMode } f
 import { appUpdates, isLooking, lookForUpdate, onAppUpdates, openUpdate, updateLabel } from './core/app-update.js';
 import { openWhatsNew, RELEASE, releaseDate } from './core/whats-new.js';
 import { dictationChoice, known as dictationShape, macDictation, refreshMacDictation } from './core/dictation.js';
-import { dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
+import { appleOffWords, dictationAction, endTrial, hasModels, modelsBusy, modelsHtml, showProgress } from './dictation-page.js';
 import { mountProviders, providersMounted, showProvidersTab } from './providers.js';
 import { memoryEntries, orbOf, tintOf } from './orbis.js';
 import { frontMatterAsCode, markdownHtml } from './core/markdown.js';
@@ -114,8 +114,7 @@ let pageError = '';   // shown as a red band under the title when an action on t
 let loadError = null; // { page, message } when the data of a page could not be loaded
 let instructionsError = ''; // the profile page still works without the shared instructions
 const scrollPositions = new Map();
-let scrollSettled = false; // the open page stands where it belongs: a repaint keeps the place the user scrolled to
-let bandShown = ''; // the pageError that is on the page: only a new one brings the page to its top, where the band stands
+let drawnPage = '', placedAt = 0, errorShown = ''; // the page that stands in the content, where it was put, and the failure it names
 const SAVED_ON_LEAVE = ['[data-input-setting="name"]', '[data-input-setting="occupation"]']; // saved when the field is left, without a button
 const DRAFT_FIELDS = ['[data-instructions]', '#settingsRuleContains', ...SAVED_ON_LEAVE];
 let painting = false;
@@ -246,7 +245,7 @@ function build() {
 function guarded(handler, saves = false) {
   return async event => {
     const sequence = loadSequence;
-    pageError = bandShown = '';
+    pageError = errorShown = '';
     try { await handler(event); }
     catch (error) {
       // On another page by now, or closed: the band there would not say what failed, so a toast does.
@@ -277,8 +276,8 @@ export async function openSettings(page = 'general', anchor = null) {
   loadError = null;
   if (page !== 'dictation') endTrial();
   currentPage = page;
-  scrollSettled = false; // until this page stands, the place on screen is still the one of the page before
   pendingAnchor = anchor;
+  drawnPage = ''; // opened anew: where this page was scrolled to before must not cancel the place asked for now
   void root.offsetWidth; // the first open has just built the window: without this it would appear without its fade
   root.classList.add('open');
   root.dataset.page = page;
@@ -314,8 +313,9 @@ export async function openSettings(page = 'general', anchor = null) {
     if (sequence !== loadSequence) return;
     const at = document.activeElement, above = at?.closest('[role="dialog"], [role="alertdialog"]') && !at.closest('[data-exiting]'); // the search opened while the page loaded keeps its field
     if (!whatOpen && !root.contains(at) && !above) root.focus({ preventScroll: true }); // the dialog itself, unless a field was chosen while the page loaded: no focus ring on the first row; Tab goes on from here
+    keepScroll();
     restoreScroll();
-    scrollSettled = true;
+    pendingAnchor = null;
   });
 }
 
@@ -324,7 +324,6 @@ export function closeSettings() {
   if (!root?.classList.contains('open')) return;
   scrollPositions.set(currentPage, scroller().scrollTop);
   root.classList.remove('open');
-  scrollSettled = false;
   endTrial();
   readCurrent(); // what arrived behind the settings is seen now
   syncPermissionPolling();
@@ -336,13 +335,23 @@ export function closeSettings() {
 
 const scroller = () => root.querySelector('.st-scroll');
 
+/** Before a repaint: where the person scrolled to since the last one is where the page stays, whatever it was opened for. */
+function keepScroll() {
+  if (drawnPage !== currentPage || !root?.classList.contains('open')) return;
+  const at = scroller().scrollTop;
+  if (Math.abs(at - placedAt) > 1) { scrollPositions.set(currentPage, at); pendingAnchor = null; }
+}
+
+/** The page drawn anew goes back to where it was. A place asked for (a search hit) holds until the page has loaded: it may only
+ *  come with the data, and it is reached at once, because the next repaint would stop a glide. */
 function restoreScroll() {
   if (!root?.classList.contains('open')) return;
-  if (pendingAnchor) {
-    const target = content.querySelector(`[data-anchor="${pendingAnchor.replace(/[^a-z0-9-]/gi, '')}"]`);
-    if (target) target.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
-    pendingAnchor = null;
+  const target = pendingAnchor && content.querySelector(`[data-anchor="${pendingAnchor.replace(/[^a-z0-9-]/gi, '')}"]`);
+  if (target) {
+    target.scrollIntoView({ block: 'start' });
+    scrollPositions.set(currentPage, scroller().scrollTop);
   } else scroller().scrollTop = scrollPositions.get(currentPage) || 0;
+  placedAt = scroller().scrollTop;
 }
 
 function paintProfile() {
@@ -366,8 +375,11 @@ function pageTitle(page, failed = false) {
 
 function render() {
   if (!content) return;
-  if (scrollSettled) scrollPositions.set(currentPage, pageError && pageError !== bandShown && !['providers', 'programs'].includes(currentPage) ? 0 : scroller().scrollTop); // restoreScroll() puts it back
-  bandShown = pageError;
+  keepScroll();
+  const failed = pageError && pageError !== errorShown;
+  if (failed) { scrollPositions.set(currentPage, 0); pendingAnchor = null; } // the reason stands at the top
+  errorShown = pageError;
+  drawnPage = '';
   paintProfile();
   if (loadError?.page === currentPage) {
     content.innerHTML = `${pageTitle(currentPage, true)}${errorBand(loadError.message, 'reload-page')}`;
@@ -384,6 +396,7 @@ function render() {
     else if (pendingAnchor && mode === 'plugins') showProvidersTab(pendingAnchor);
     if (mode === 'plugins') pendingAnchor = null;
     restoreScroll();
+    drawnPage = currentPage;
     return;
   }
   const renderers = { profile: renderProfile, general: renderGeneral, knowledge: renderKnowledge, skills: renderSkills, usage: renderUsage, workspace: renderWorkspace, dictation: () => dictationSection(store.get().serverState || {}), security: renderSecurity, vault: renderVault };
@@ -405,6 +418,9 @@ function render() {
   }
   keep();
   restoreScroll();
+  drawnPage = currentPage;
+  // WebKit (the Mac app) scrolls to the caret of a field that got its focus back, but only with the next frame: the reason wins.
+  if (failed) requestAnimationFrame(() => requestAnimationFrame(() => { if (errorShown && drawnPage === currentPage) scroller().scrollTop = 0; }));
 }
 
 /** A repaint keeps focus on the same control (switches, pills, buttons with data keys). */
@@ -421,6 +437,7 @@ function keepFocus() {
   const model = element.closest('[data-model-row]')?.dataset.modelRow;
   return () => {
     let next = selector && content.querySelector(selector);
+    if (!next && element.id.startsWith('approval-')) next = content.querySelector('#sec-add'); // back to the standard: the Orbi's row is gone
     if (!next && model) {
       const row = content.querySelector(`[data-model-row="${CSS.escape(model)}"]`);
       next = row?.querySelector(':is([data-action="dictation-load"], [data-action="dictation-cancel"]):not(:disabled)') || row;
@@ -1805,7 +1822,9 @@ async function onClick(event) {
     await loadDictation();
   }
   else if (action === 'mac-dictation-remove') {
-    if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove'), danger: true })) return;
+    const words = hasModels(cache.dictation) ? appleOffWords() // among the models it is only one of them
+      : { title: t('Diktieren entfernen?', 'Remove dictation?'), text: t('Du kannst Diktieren hier wieder installieren.', 'You can reinstall dictation here.'), confirm: t('Entfernen', 'Remove') };
+    if (!await confirmDialog({ run: () => nativeInvoke('dictation_remove'), ...words, danger: true })) return;
     await loadDictation();
   }
   else if (action === 'whats-new') openWhatsNew();
@@ -1897,6 +1916,7 @@ async function saveField(input, leaving = false) {
     const id = input.id.slice(9);
     if (input.value === 'standard') ownPicked.delete(id);
     await saveBotMode(id, input.value);
+    if (bots().some(bot => bot.id === id && ownsMode(bot))) ownPicked.delete(id); // the rule keeps the row now; a refused one leaves it picked
     render();
     return;
   }
@@ -2090,13 +2110,28 @@ function followChange(page, all = false) {
   }, 400);
 }
 
+let ownTimer = 0;
+/** An own rule set in another window gets its row here, and one that went back to the standard loses it. Never under an open list. */
+function followOwnRules() {
+  clearTimeout(ownTimer);
+  if (currentPage !== 'security' || !currentSettings || loadError || !root?.classList.contains('open')) return;
+  const shown = [...content.querySelectorAll('.cell-select[id^="approval-"]')].map(field => field.id.slice(9));
+  const wanted = bots().filter(bot => ownsMode(bot) || ownPicked.has(bot.id)).map(bot => bot.id);
+  if (shown.join() === wanted.join()) return;
+  if (inUse()) ownTimer = setTimeout(followOwnRules, 400);
+  else render();
+}
+
 store.subscribe((state, previous) => {
   if (state.appSettings && state.appSettings !== previous.appSettings) adoptSettings(state.appSettings); // a change event or the reload after a lost connection
   if (state.serverState?.speech !== previous.serverState?.speech && onDictationPage()) render();
   if (JSON.stringify([state.serverState?.computer, state.serverState?.can]) !== JSON.stringify([previous.serverState?.computer, previous.serverState?.can])) showAbilities();
-  if (state.bots !== previous.bots && currentPage === 'security') for (const bot of state.bots) {
-    const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';
-    if (field && field.value !== mode) field.value = mode;
+  if (state.bots !== previous.bots && currentPage === 'security') {
+    for (const bot of state.bots) {
+      const field = content?.querySelector(`#${CSS.escape(`approval-${bot.id}`)}`), mode = ownsMode(bot) ? approvalMode(bot.approvalMode).id : 'standard';
+      if (field && field.value !== mode) field.value = mode;
+    }
+    followOwnRules();
   }
   // Wissen, Nutzung and Freigaben list every Orbi: a page restored before the first state (or open while an Orbi comes or goes) follows the list.
   const roster = list => (list || []).map(bot => `${bot.id}:${bot.name}`).join('|'); // not every status change of a working Orbi
