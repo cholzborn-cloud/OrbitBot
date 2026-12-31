@@ -61,6 +61,13 @@ fn a_card_is_found_with_its_order_and_prices() {
 }
 
 #[test]
+fn what_the_server_notes_on_a_places_card_is_not_read_out() {
+    let card = json!({"type": "places", "day": "2027-01-02", "seenAt": 1_798_671_234_567_i64,
+        "items": [{"name": "Tattva"}]});
+    assert_eq!(card_words(&card), "[Karte Orte] 1. Tattva");
+}
+
+#[test]
 fn slips_and_other_forms_are_found_and_the_newer_word_comes_first() {
     let (app, bot) = chat();
     say(
