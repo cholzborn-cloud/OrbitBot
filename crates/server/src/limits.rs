@@ -368,7 +368,8 @@ impl App {
             let Some(next) = app.next_offer(&bot) else {
                 return;
             };
-            if app.limited_programs().get(bot.harness.as_str()) != Some(&until) {
+            // Its own limit: another Orbi may wait longer for the same program.
+            if !app.limit_ends_at(&bot.id, until) {
                 return;
             }
             app.update_card(line, |card| {

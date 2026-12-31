@@ -163,11 +163,11 @@ impl Db {
         Ok(rows)
     }
 
-    /// The messages of this chat whose card offers another program.
+    /// The limit lines of this chat that offer another program. A question card with `next: true` is
+    /// the "how do we go on" card and none of them.
     pub(crate) fn messages_with_offer(&self, bot_id: &str) -> Vec<i64> {
         let c = self.conn();
-        let sql =
-            "SELECT id FROM messages WHERE bot_id = ? AND json_extract(card, '$.next') IS NOT NULL";
+        let sql = "SELECT id FROM messages WHERE bot_id = ? AND json_extract(card, '$.kind') = 'line' AND json_extract(card, '$.next') IS NOT NULL";
         c.prepare(sql)
             .and_then(|mut s| {
                 s.query_map([bot_id], |r| r.get(0))

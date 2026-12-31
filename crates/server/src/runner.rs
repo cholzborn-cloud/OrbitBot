@@ -207,9 +207,16 @@ struct RunEnd {
 /// has to run. The queue brings every newer message to the front long before; this holds whatever
 /// goes wrong there, so that no Orbi turns in a circle and keeps a place of the others for it.
 const MAX_YIELDS: usize = 20;
-/// The title of the line a usage limit leaves in the chat (`close_limit_line` finds it again).
+/// The title of the line a usage limit leaves in the chat (`is_limit_line` finds it again).
 const LIMIT_DE: &str = "Limit erreicht";
 const LIMIT_EN: &str = "Limit reached";
+
+fn is_limit_line(message: &Message) -> bool {
+    message.card.as_ref().is_some_and(|card| {
+        card["kind"] == "line" && matches!(card["title"].as_str(), Some(LIMIT_DE | LIMIT_EN))
+    })
+}
+
 /// Why an Orbi could not be deleted, when the person can do something about it (`remove_bot` gives each its code).
 pub const STORAGE_FULL: &str = "Der Speicher des Servers ist voll.";
 pub const STILL_STOPPING: &str = "The Orbi is still stopping. Retry deletion shortly.";
@@ -4392,6 +4399,16 @@ impl App {
                 Ok(Err(e)) => errors.push(format!("Der Computer ist nicht erreichbar: {e}")),
                 Err(e) => errors.push(e.to_string()),
             }
+            // The time limit is still ending the computer run: what starts next would be hit by it.
+            // Before `cleanup`, which ends the timer but not the stop it began.
+            let out_of_time = *abort_rx.borrow() == Some("timeout");
+            if out_of_time && tokio::time::timeout(STOP_DEADLINE, timer).await.is_err() {
+                warn!(
+                    "runner",
+                    "The computer run of {id} did not end within {} s after its time limit; its queue goes on",
+                    STOP_DEADLINE.as_secs()
+                );
+            }
             drop(cleanup);
             // Done running. The stream may have ended without a final block: keep what was streamed.
             let ended = self.state().get_mut(&id).and_then(|s| s.run.take());
@@ -5429,9 +5446,8 @@ impl App {
         });
         let backoff = 15 * 60_000 * (1_i64 << (hits.min(3) - 1));
         // A little margin: a limit often lifts a few seconds after the minute it names.
-        let until = retry_at
-            .filter(|at| *at > now)
-            .map_or(now + backoff, |at| at + 5_000);
+        let named = retry_at.filter(|at| *at > now);
+        let until = named.map_or(now + backoff, |at| at + 5_000);
         // The order stays where it is: the continuation points at it and run_one quotes it
         // from there, so a second limit never quotes the first continuation.
         let order = order_of_continuation(msg);
@@ -5525,16 +5541,30 @@ impl App {
             self.enqueue_at(continuation, true);
         }
         let when = when_de(until);
+        let (title, text) = match (self.language(), &routine) {
+            ("Englisch", Some(name)) => {
+                (LIMIT_EN, format!("“{name}” continues {}", when_en(until)))
+            }
+            ("Englisch", None) => (LIMIT_EN, format!("Continues {}", when_en(until))),
+            (_, Some(name)) => (LIMIT_DE, format!("„{name}“ geht {when} weiter")),
+            _ => (LIMIT_DE, format!("Geht {when} weiter")),
+        };
+        // The provider named no time and the next try met the same limit: the line that is still the
+        // last thing in the chat says the new time, instead of one more line for every try.
+        let same_line = (named.is_none() && hits > 1)
+            .then(|| self.db.last_shown_message(&bot.id, SHOWN_ROLES))
+            .flatten()
+            .filter(is_limit_line);
         let mut offer_line = None;
-        if self.notice_once(&bot.id, &format!("limit:{until}"), now) {
-            let (title, text) = match (self.language(), &routine) {
-                ("Englisch", Some(name)) => {
-                    (LIMIT_EN, format!("“{name}” continues {}", when_en(until)))
-                }
-                ("Englisch", None) => (LIMIT_EN, format!("Continues {}", when_en(until))),
-                (_, Some(name)) => (LIMIT_DE, format!("„{name}“ geht {when} weiter")),
-                _ => (LIMIT_DE, format!("Geht {when} weiter")),
-            };
+        if let Some(line) = same_line {
+            offer_line = self
+                .update_card(line.id, |card| {
+                    card["title"] = json!(title);
+                    card["text"] = json!(text);
+                    true
+                })
+                .map(|m| m.id);
+        } else if self.notice_once(&bot.id, &format!("limit:{until}"), now) {
             offer_line = self
                 .add_card(
                     &bot.id,
@@ -5602,6 +5632,16 @@ impl App {
         held
     }
 
+    /// Whether this Orbi still waits for the limit that ends at `until`. Not once its time has come,
+    /// also just before `lift_limit` takes it off.
+    pub(crate) fn limit_ends_at(&self, bot_id: &str, until: i64) -> bool {
+        until > crate::db::now()
+            && self
+                .state()
+                .get(bot_id)
+                .is_some_and(|s| s.limited_until == Some(until))
+    }
+
     fn schedule_limit_end(self: &Arc<Self>, bot_id: &str, until: i64) {
         let app = self.clone();
         let id = bot_id.to_owned();
@@ -5642,14 +5682,19 @@ impl App {
         }
     }
 
-    /// The Orbi changed its program or model: the limit was the old one's. Its queue goes on
-    /// now; a limit that still applies is reported again by the next run.
-    pub fn release_limit(self: &Arc<Self>, bot_id: &str) {
+    /// The next start does not take the limit over any more.
+    fn forget_limit(&self, bot_id: &str) {
         for key in ["limit", "limit_by"] {
             self.db
                 .delete_meta(&format!("{key}:{bot_id}"), None)
                 .report("forget a provider limit");
         }
+    }
+
+    /// The Orbi changed its program or model: the limit was the old one's. Its queue goes on
+    /// now; a limit that still applies is reported again by the next run.
+    pub fn release_limit(self: &Arc<Self>, bot_id: &str) {
+        self.forget_limit(bot_id);
         let held = self
             .state()
             .get(bot_id)
@@ -5670,12 +5715,7 @@ impl App {
             .messages_page(bot_id, None, 80, None)
             .into_iter()
             .rev()
-            .find(|m| {
-                m.card.as_ref().is_some_and(|card| {
-                    card["kind"] == "line"
-                        && matches!(card["title"].as_str(), Some(LIMIT_DE | LIMIT_EN))
-                })
-            });
+            .find(is_limit_line);
         if let Some(line) = line {
             self.update_card(line.id, |card| {
                 card["text"] = json!(match (card["title"] == LIMIT_EN, paused) {
@@ -8296,18 +8336,23 @@ impl App {
             {
                 lock(&self.mac_waiters).insert(bot.id.clone(), wait);
             }
-            if let Some(until) = self
-                .db
-                .meta(&format!("limit:{}", bot.id))
-                .and_then(|s| s.parse::<i64>().ok())
-                .filter(|t| *t > crate::db::now())
-            {
-                let by = self.db.meta(&format!("limit_by:{}", bot.id));
-                self.with_state(&bot.id, |state| {
-                    state.limited_until = Some(until);
-                    state.limited_by = by.unwrap_or_default();
-                });
-                self.schedule_limit_end(&bot.id, until);
+            let limit = self.db.meta(&format!("limit:{}", bot.id));
+            match limit.and_then(|s| s.parse::<i64>().ok()) {
+                Some(until) if until > crate::db::now() => {
+                    let by = self.db.meta(&format!("limit_by:{}", bot.id));
+                    self.with_state(&bot.id, |state| {
+                        state.limited_until = Some(until);
+                        state.limited_by = by.unwrap_or_default();
+                    });
+                    self.schedule_limit_end(&bot.id, until);
+                }
+                // It ended while the server was off, so `lift_limit` never ran: the work goes on
+                // with its own program, and nothing may offer another one.
+                Some(_) => {
+                    self.drop_offers(&bot.id);
+                    self.forget_limit(&bot.id);
+                }
+                None => {}
             }
         }
         self.drop_stale_mac_waiters();
@@ -9866,6 +9911,61 @@ mod tests {
         })
         .await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The time limit ends the computer run beside the turn: neither the same turn that goes on from
+    /// its note nor the next one may start before that is over, or the old stop ends them, too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_starts_while_the_time_limit_still_ends_the_computer_run() {
+        for with_note in [false, true] {
+            let dir = test_dir();
+            // `docker stop` takes a while and says when it is over; preparing a run never ends.
+            let hangs = format!(
+                "stop*) sleep 0.7; echo stopped >> '{}/calls' ;;\n  \"image inspect\"*",
+                dir.display()
+            );
+            let mut app = Arc::into_inner(on_hanging_docker(&dir, &hangs)).expect("the only owner");
+            app.cfg.run_timeout = Duration::from_secs(1);
+            let app = Arc::new(app);
+            let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+            if with_note {
+                let note = TaskNote {
+                    goal: "Bericht".into(),
+                    done: String::new(),
+                    next: "Schreib den Rest".into(),
+                    revision: 1,
+                    updated_at: 1,
+                };
+                app.db.put_task_note(&bot.id, &note).unwrap();
+            }
+            for text in ["Erstens", "Zweitens"] {
+                let turn = app
+                    .db
+                    .add_message(&bot.id, "event", text, None, false, Some("queued"))
+                    .unwrap();
+                app.enqueue(turn);
+            }
+            let calls = || std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+            // The run that is being ended keeps its reason, so one without is the next.
+            until("the next run", || {
+                let stops = calls().lines().any(|call| call.starts_with("stop "));
+                let state = app.state();
+                let run = state.get(&bot.id).and_then(|s| s.run.as_ref());
+                stops && run.is_some_and(|run| run.abort.borrow().is_none())
+            })
+            .await;
+            assert!(
+                calls().lines().any(|call| call == "stopped"),
+                "with a note: {with_note}, {}",
+                calls()
+            );
+            let (stopped, id) = (app.clone(), bot.id.clone());
+            tokio::task::spawn_blocking(move || stopped.stop(&id))
+                .await
+                .unwrap();
+            until("the Orbi rests", || !app.state().contains_key(&bot.id)).await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -11538,6 +11638,120 @@ mod tests {
         });
         app.lift_limit(&bot.id, i64::MAX);
         assert!(app.db.messages_with_offer(&bot.id).is_empty());
+    }
+
+    /// A provider that names no time is tried again and again: the chat keeps one line.
+    #[tokio::test]
+    async fn a_limit_without_a_time_keeps_one_line_over_every_try() {
+        let app = test_app();
+        let bot = app.db.create_bot("Orbi", None, "cursor", None, None, true);
+        app.hold_drain(&bot.id);
+        let add = |text: &str| {
+            app.db
+                .add_message(&bot.id, "user", text, None, false, Some("done"))
+                .unwrap()
+        };
+        let order = add("Schreib den Bericht");
+        let ends = || app.state().get(&bot.id).and_then(|s| s.limited_until);
+        let lines = || -> Vec<String> {
+            let all = app.db.messages_page(&bot.id, None, 50, None);
+            let lines = all.into_iter().filter(is_limit_line);
+            lines
+                .filter_map(|m| Some(m.card?["text"].as_str()?.to_owned()))
+                .collect()
+        };
+        let mut said = Vec::new();
+        for _ in 0..4 {
+            app.hold_for_limit(&bot, &order, None, None);
+            let end = ends().unwrap();
+            said.push(format!("Geht {} weiter", when_de(end)));
+            assert_eq!(lines(), said[said.len() - 1..], "one line, the new time");
+            let unread = app.db.bot(&bot.id).unwrap().unread;
+            assert_eq!(unread, i64::from(said.len() == 1), "read once");
+            let read = BotPatch {
+                unread: Some(false),
+                ..Default::default()
+            };
+            app.db.update_bot(&bot.id, read).unwrap();
+            app.lift_limit(&bot.id, end);
+            assert!(!app.limited(&bot.id));
+        }
+        assert_ne!(said[0], said[3]);
+        // Something new stands below it: the next try says it again there.
+        add("Wie weit bist du?");
+        app.hold_for_limit(&bot, &order, None, None);
+        assert_eq!(lines().len(), 2);
+        // A limit that names its time has its own line, as before.
+        let named = crate::db::now() + 5 * 3_600_000;
+        app.hold_for_limit(&bot, &order, None, Some(named));
+        assert_eq!(lines().len(), 3);
+    }
+
+    /// The limit ended while the server was off: the work goes on with its own program, so the line
+    /// offers no other one. The "how do we go on" card is no such offer.
+    #[tokio::test]
+    async fn a_limit_that_ended_while_the_server_was_off_offers_nothing() {
+        let app = test_app();
+        let limited = |name: &str, until: i64| {
+            let bot = app.db.create_bot(name, None, "claude", None, None, false);
+            app.hold_drain(&bot.id);
+            let question = json!({ "kind": "question", "question": "Wie weiter?", "options": ["A", "B"], "next": true });
+            let question = app.add_card(&bot.id, question).unwrap().id;
+            let line = json!({ "kind": "line", "icon": "clock", "title": LIMIT_DE, "text": "Geht um 23:00 weiter", "next": { "harness": "codex", "label": "Codex" } });
+            let line = app.add_card(&bot.id, line).unwrap().id;
+            for (key, value) in [("limit", until.to_string()), ("limit_by", "claude".into())] {
+                app.db
+                    .set_meta(&format!("{key}:{}", bot.id), &value)
+                    .unwrap();
+            }
+            (bot.id, question, line)
+        };
+        let now = crate::db::now();
+        let over = limited("Ava", now - 1000);
+        let later = limited("Bea", now + 600_000);
+        app.recover();
+        let asks = |id: i64| app.db.message(id).unwrap().card.unwrap()["next"] == true;
+        assert!(app.db.messages_with_offer(&over.0).is_empty());
+        assert!(asks(over.1), "the question stays as it is");
+        for key in ["limit", "limit_by"] {
+            assert!(app.db.meta(&format!("{key}:{}", over.0)).is_none());
+        }
+        assert!(!app.limited(&over.0));
+        // One that still holds keeps its offer.
+        assert_eq!(app.db.messages_with_offer(&later.0), [later.2]);
+        assert!(app.limit_ends_at(&later.0, now + 600_000));
+        app.release_limit(&later.0);
+        assert!(app.db.messages_with_offer(&later.0).is_empty());
+        assert!(asks(later.1), "the question stays as it is");
+    }
+
+    #[tokio::test]
+    async fn a_longer_limit_of_another_orbi_does_not_hide_the_offer() {
+        let app = test_app();
+        app.test_know_auth(json!({"harnesses":[{"id":"claude","state":"ok"}]}));
+        let limited = |name: &str, hours: i64| {
+            let bot = app.db.create_bot(name, None, "codex", None, None, false);
+            app.hold_drain(&bot.id);
+            let order = app
+                .db
+                .add_message(&bot.id, "user", "Los", None, false, Some("done"))
+                .unwrap();
+            let at = crate::db::now() + hours * 3_600_000;
+            app.hold_for_limit(&bot, &order, None, Some(at));
+            (bot.id, at + 5_000)
+        };
+        let week = limited("Ava", 72);
+        let day = limited("Bea", 2);
+        until("the shorter limit offers the next program", || {
+            app.db.messages_with_offer(&day.0).len() == 1
+        })
+        .await;
+        assert!(app.limit_ends_at(&day.0, day.1));
+        assert!(!app.limit_ends_at(&day.0, week.1));
+        // Over: nothing may offer it any more.
+        app.release_limit(&day.0);
+        assert!(!app.limit_ends_at(&day.0, day.1));
+        assert!(app.limit_ends_at(&week.0, week.1));
     }
 
     #[tokio::test]
