@@ -10,7 +10,7 @@
 use super::order::refreshed;
 use super::pay_c::{self, CardValues, Outcome, Submitted};
 use super::recipes;
-use super::store::{Move, Order};
+use super::store::{CHECKOUT_TAKEN, Move, NEW_ADDRESS, Order};
 use super::watch::parse_price;
 use super::{domain_of, money};
 use crate::db::Report;
@@ -196,6 +196,96 @@ fn alone(app: &App, order: &Order) -> Result<(), ApiError> {
     }
 }
 
+/// Whether `order` would be paid in the Orbi's own browser (path B). The pay container opens the
+/// order's own address in a browser of its own.
+fn in_the_orbis_browser(app: &App, order: &Order) -> bool {
+    let by_recipe = recipes::for_origin(&order.shop_origin)
+        .is_some_and(|recipe| recipe.accepts(&order.checkout_url));
+    !by_recipe && super::pay_own::possible(app)
+}
+
+/// Whether the Orbi still has to build the checkout of another purchase at this shop again, or is at
+/// it right now. The turn that made `order` itself may still be ending: that one is no other purchase.
+fn building_another(app: &App, order: &Order) -> bool {
+    in_the_orbis_browser(app, order)
+        && app
+            .db
+            .orders_rebuilding(&order.bot_id, &order.shop_origin)
+            .report("look for a checkout that is built again")
+            .is_none_or(|others| {
+                others.iter().any(|other| {
+                    !super::order::same_wish(
+                        (&other.items, &other.gift),
+                        (&order.items, &order.gift),
+                    )
+                })
+            })
+}
+
+/// Whether the Orbi's browser holds the checkout of another purchase by now. There is one browser and
+/// one cart per shop, so a newer order of the same shop took this one's place, however that order
+/// ended, and so does an older one the Orbi is building again. Its page may show the same amount: shop
+/// and total alone do not tell the two apart, and the address or the articles would be the other
+/// one's. Call it with `card_ops` held.
+fn checkout_moved(app: &App, order: &Order) -> bool {
+    in_the_orbis_browser(app, order)
+        // An error is not "no": money hangs on it.
+        && app
+            .db
+            .order_overtaken(order)
+            .report("look for a newer checkout")
+            .unwrap_or(true)
+}
+
+/// The order was closed because its checkout is gone (`checkout_moved`): the user reads why, and the
+/// Orbi builds the same purchase again, with a new pay card.
+fn build_again(app: &Arc<App>, order: &Order) {
+    close_pay_card(app, order, "replaced");
+    refreshed(app, &order.id);
+    pay_c::line(
+        app,
+        &order.bot_id,
+        "alert",
+        "Nicht bezahlt",
+        "In der Kasse liegt inzwischen ein anderer Einkauf. Der Orbi stellt diesen neu zusammen, dann kommt eine neue Bezahlkarte.",
+    );
+    // In the words of `botctl order create`, so nothing of it gets lost.
+    let items: Vec<Value> = order
+        .items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            let mut entry = json!({ "name": item["name"], "qty": item["qty"] });
+            for key in ["variant", "cartId"] {
+                if !item[key].is_null() {
+                    entry[key] = item[key].clone();
+                }
+            }
+            entry
+        })
+        .collect();
+    let mut wish = json!({ "items": items });
+    if let Some(entry) = order
+        .address_entry
+        .as_deref()
+        .and_then(|id| app.db.vault_entry(id))
+    {
+        wish["addressEntry"] = json!(entry.name);
+    }
+    if let Some(gift) = &order.gift {
+        wish["gift"] = gift.clone();
+    }
+    super::pay_a::wake(
+        app,
+        &order.bot_id,
+        &format!(
+            "Der Nutzer wollte die Bestellung {} bei {} bezahlen, in der Kasse liegt aber inzwischen ein anderer Einkauf. Bezahlt ist nichts, die Bestellung ist geschlossen. Stell die Kasse von {} neu zusammen, genau für diesen Einkauf und ohne andere Artikel: {wish}. Prüf Artikel, Menge, Lieferadresse und Geschenk in der Kasse und bestell dann mit einem neuen idemKey; der Nutzer bekommt eine neue Bezahlkarte.",
+            order.id, order.shop_name, order.shop_name
+        ),
+    );
+}
+
 /// `POST /api/orders/{id}/pay`: the user submitted the pay card. Only the app calls it (`app_bridge`: never).
 /// Straight on a Mac the user pays in their own browser: `{totalCents, self: true}`, never a card.
 pub async fn pay(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiError> {
@@ -237,27 +327,50 @@ pub async fn pay(app: &Arc<App>, id: &str, v: &Value) -> Result<Value, ApiError>
     let (card, keep) = card_of(app, v)?;
     let last4 = card.last4();
     // The one approval: awaiting_approval → approved, once. A second submit finds `approved`.
-    let approved = {
+    let (moved, gone) = {
         let _ops = app
             .card_ops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         alone(app, &order)?;
-        app.db.order_move(
-            id,
-            &Move {
+        if building_another(app, &order) {
+            return Err(conflict(
+                "payment_busy",
+                "Der Orbi stellt gerade die Kasse für einen anderen Einkauf in diesem Shop zusammen. Versuch es gleich noch einmal.",
+            ));
+        }
+        let gone = checkout_moved(app, &order);
+        let step = if gone {
+            Move {
+                from: &["awaiting_approval"],
+                to: "cancelled",
+                actor: "server",
+                detail: CHECKOUT_TAKEN.into(),
+                finished: true,
+                ..Default::default()
+            }
+        } else {
+            Move {
                 from: &["awaiting_approval"],
                 to: "approved",
                 actor: "user",
                 detail: "pay card".into(),
                 ..Default::default()
-            },
-        )?
+            }
+        };
+        (app.db.order_move(id, &step)?, gone)
     };
-    if !approved {
+    if !moved {
         return Err(conflict(
             "order_state",
             "Diese Bestellung wird schon bezahlt.",
+        ));
+    }
+    if gone {
+        build_again(app, &order);
+        return Err(conflict(
+            "order_state",
+            "In der Kasse liegt inzwischen ein anderer Einkauf. Bezahlt ist nichts; der Orbi stellt diesen neu zusammen, dann kommt eine neue Bezahlkarte.",
         ));
     }
     // Kept only once the payment did not fail: a declined card (or a mistyped CVC) is never saved.
@@ -541,7 +654,7 @@ fn close_for_address(app: &App, order: &Order) -> crate::db::DbResult<bool> {
                 from: &["awaiting_approval"],
                 to: "cancelled",
                 actor: "user",
-                detail: "another address".into(),
+                detail: NEW_ADDRESS.into(),
                 finished: true,
                 ..Default::default()
             },
@@ -574,8 +687,8 @@ fn order_again(app: &Arc<App>, order: &Order, entry: &crate::db::VaultEntry) {
         app,
         &order.bot_id,
         &format!(
-            "Der Nutzer will an die Adresse „{}“ liefern lassen; die Bestellung bei {shop} mit der alten Adresse ist abgebrochen. Trag diese Adresse in der Kasse von {shop} ein und bestell noch einmal mit einem neuen idemKey und addressEntry „{}“.",
-            entry.name, entry.name
+            "Der Nutzer will an die Adresse „{}“ liefern lassen; die Bestellung {} bei {shop} mit der alten Adresse ist abgebrochen. Trag diese Adresse in der Kasse von {shop} ein und bestell noch einmal mit einem neuen idemKey und addressEntry „{}“.",
+            entry.name, order.id, entry.name
         ),
     );
 }
@@ -1690,6 +1803,114 @@ mod tests {
             ordered(&app, &bot, &gift).await;
         }
         assert_eq!(app.db.orders_open(&bot).unwrap().len(), 3);
+    }
+
+    /// Two presents at one shop, two pay cards, one browser: it stands on the checkout of the newer
+    /// one. The older card pays nothing there, whatever the amount says; the Orbi builds it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pay_card_whose_checkout_was_replaced_pays_nothing() {
+        for opa_total in [1290, 1590] {
+            let (app, ..) = crate::computer_rest::tests::app();
+            app.browser
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+            app.hold_drain(&bot);
+            with_address(&app);
+            let mut oma = body("g1");
+            oma["items"][0]["qty"] = json!(2);
+            oma["gift"] = json!({"recipient": "Oma", "message": "Alles Gute"});
+            let mut opa = body("g2");
+            opa["gift"] = json!({"recipient": "Opa"});
+            opa["totalCents"] = json!(opa_total);
+            let oma_id = ordered(&app, &bot, &oma).await;
+            let order = |id: &str| app.db.order(id).unwrap();
+            assert!(!checkout_moved(&app, &order(&oma_id)), "nothing came later");
+            // The checkout of another shop does not touch this one.
+            let mut other = body("o1");
+            other["checkoutUrl"] = json!("https://other.example/checkout");
+            ordered(&app, &bot, &other).await;
+            assert!(!checkout_moved(&app, &order(&oma_id)), "another shop");
+            let opa_id = ordered(&app, &bot, &opa).await;
+            assert!(!checkout_moved(&app, &order(&opa_id)), "the newest pays");
+
+            let before = events(&app, &bot);
+            let err = pay(&app, &oma_id, &typed(1290)).await.unwrap_err();
+            assert_eq!(err.code, "order_state");
+            assert_eq!(order(&oma_id).status, "cancelled");
+            assert_eq!(shown(&app, &bot, &oma_id).0, "replaced");
+            assert!(!super::super::pay_own::filling(&bot), "nothing is filled");
+            assert_eq!(order(&opa_id).status, "awaiting_approval");
+            assert_eq!(app.db.orders_of(&bot, 9).len(), 3, "no card with his price");
+            assert_eq!(events(&app, &bot), before + 1, "the Orbi builds it again");
+            let told = app
+                .db
+                .messages_page(&bot, None, 80, None)
+                .into_iter()
+                .rfind(|m| m.role == "event")
+                .unwrap()
+                .text;
+            for part in ["Kaffeebohnen", "\"qty\":2", "Zuhause", "Oma", "Alles Gute"] {
+                assert!(told.contains(part), "{part}: {told}");
+            }
+            assert!(!told.contains("4242424242424242"), "{told}");
+
+            // The Orbi puts the older one together right now: the newer card would pay for that. It
+            // stays open and asks for no second rebuild.
+            let busy = pay(&app, &opa_id, &typed(opa_total)).await.unwrap_err();
+            assert_eq!(busy.code, "payment_busy");
+            assert_eq!(order(&opa_id).status, "awaiting_approval");
+            assert_eq!(events(&app, &bot), before + 1);
+            assert!(checkout_moved(&app, &order(&opa_id)), "being built again");
+            // Built again it is the newest, and the other one's checkout is gone.
+            oma["idemKey"] = json!("g3");
+            let again = ordered(&app, &bot, &oma).await;
+            assert!(!checkout_moved(&app, &order(&again)));
+            assert!(
+                !building_another(&app, &order(&again)),
+                "the turn that made it"
+            );
+            assert!(checkout_moved(&app, &order(&opa_id)));
+        }
+        // Without a browser of its own the Orbi's checkout is not what gets paid.
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        with_address(&app);
+        let old = ordered(&app, &bot, &body("k1")).await;
+        let mut tea = body("k2");
+        tea["items"] = json!([{"name": "Tee", "qty": 1}]);
+        ordered(&app, &bot, &tea).await;
+        assert!(!checkout_moved(&app, &app.db.order(&old).unwrap()));
+    }
+
+    /// Another address on the older card: the Orbi types it into the one checkout of that shop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_address_on_the_older_card_takes_the_checkout_from_the_newer_one() {
+        let (app, ..) = crate::computer_rest::tests::app();
+        app.browser
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        app.hold_drain(&bot);
+        let home = with_address(&app);
+        let _ = app.db.set_meta(crate::vault::DEFAULT_ADDRESS, &home);
+        let old = ordered(&app, &bot, &body("k1")).await;
+        let mut tea = body("k2");
+        tea["items"] = json!([{"name": "Tee", "qty": 1}]);
+        let new = ordered(&app, &bot, &tea).await;
+        let moved = |id: &str| checkout_moved(&app, &app.db.order(id).unwrap());
+        assert!(!moved(&new));
+        change_address(&app, &old, &json!({"address": address("Neuweg 3")})).unwrap();
+        assert!(moved(&new));
+        let busy = pay(&app, &new, &typed(1290)).await.unwrap_err();
+        assert_eq!(busy.code, "payment_busy");
+        assert_eq!(app.db.order(&new).unwrap().status, "awaiting_approval");
+        // Closed for its own new address, the next order of the same purchase is not held up by it.
+        let mut again = body("k3");
+        again["addressEntry"] = json!("Lieferadresse");
+        let again = ordered(&app, &bot, &again).await;
+        assert!(!moved(&again));
+        // An order the user only cancelled is not built again.
+        super::super::pay_a::cancel(&app, &new).unwrap();
+        assert!(!moved(&again));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -233,7 +233,8 @@ fn unpause(app: &Arc<App>, bot_id: &str) {
     app.end_payment_pause(bot_id);
 }
 
-/// The user answered the pay handoff card. `done`: "Fertig". Otherwise "Gerade nicht": nothing is bought.
+/// The user answered the pay handoff card. `done`: "Fertig". Otherwise "Gerade nicht": nothing is
+/// bought, unless the server had pressed the pay button before. Then nobody knows (`unknown`).
 pub fn handoff_answered(app: &Arc<App>, bot_id: &str, order_id: &str, done: bool) {
     let Some(order) = app.db.order(order_id).filter(|o| o.bot_id == bot_id) else {
         return;
@@ -421,6 +422,22 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
         }
         return;
     }
+    // The shop may have the money already, or gets it once the bank says yes: "nicht bestellt" would
+    // be a guess, and the next order of the same thing a second payment.
+    if clicked_by_the_server(app, order_id) {
+        let unclear = settle_unknown(app, order, "Gerade nicht after the click");
+        unpause(app, bot_id);
+        if unclear {
+            wake(
+                app,
+                bot_id,
+                &format!(
+                    "Der Nutzer hat bei der Bestellung {order_id} auf Gerade nicht getippt, der Server hatte aber schon auf Bezahlen geklickt. Unklar, ob bezahlt. Bestell nichts nochmal. Sag dem Nutzer, er soll Bank oder Bestellmail prüfen; war es bezahlt, tippt er auf der Karte auf „Ja, wurde bezahlt“."
+                ),
+            );
+        }
+        return;
+    }
     let moved = app.db.order_move(
         order_id,
         &Move {
@@ -444,6 +461,14 @@ fn go_on(app: &Arc<App>, order: &Order, done: bool) {
             ),
         );
     }
+}
+
+/// Whether the server itself pressed the pay button of this order in the Orbi's browser (path B).
+fn clicked_by_the_server(app: &App, order_id: &str) -> bool {
+    app.db
+        .order_events(order_id)
+        .iter()
+        .any(|e| e["to"] == "paying" && e["detail"] == super::pay_own::CLICKS)
 }
 
 /// A turn of this Orbi that began at `started_at` is over. Straight on a Mac only the Orbi's report ends
@@ -761,6 +786,14 @@ async fn successor(app: &Arc<App>, me: &str, old: &Order, v: &Value) -> Result<V
             StatusCode::CONFLICT,
             "order_state",
             "Der Nutzer hat schon auf Erledigt getippt, also bezahlt. Melde paid, declined oder failed, nicht price_changed.",
+        ));
+    }
+    // The bank may still say yes to the first amount: a new card would ask for the money twice.
+    if clicked_by_the_server(app, &old.id) {
+        return Err(ApiError::coded(
+            StatusCode::CONFLICT,
+            "order_state",
+            "Der Server hat bei dieser Bestellung schon auf Bezahlen geklickt, ihr Preis ändert sich nicht mehr. Leg keine neue Bestellung an. Der Nutzer tippt auf der Karte auf Erledigt oder Gerade nicht; das kommt als [event].",
         ));
     }
     let total = v["totalCents"]

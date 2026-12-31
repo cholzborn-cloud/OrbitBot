@@ -394,21 +394,26 @@ fn resolve_address(app: &App, wanted: Option<&str>) -> Result<Option<String>, Ap
 /// with an article of the same name for the same person. Another address is a change of that
 /// purchase: the older pay card shows where it no longer goes. Presents for two people stay two.
 fn same_purchase(old: &Order, new: &NewOrder) -> bool {
+    old.bot_id == new.bot_id
+        && old.shop_origin == new.shop_origin
+        && same_wish((&old.items, &old.gift), (&new.items, &new.gift))
+}
+
+/// `same_purchase` for the articles and the gift of two orders at one shop.
+pub(super) fn same_wish(old: (&Value, &Option<Value>), new: (&Value, &Option<Value>)) -> bool {
     let row = |i: &Value| i["cartId"].as_i64();
     let name = |i: &Value| i["name"].as_str().unwrap_or_default().trim().to_lowercase();
     let recipient = |gift: &Option<Value>| gift.as_ref().map(|g| g["recipient"].clone());
-    let same_person = recipient(&old.gift) == recipient(&new.gift);
-    let (Some(before), Some(now)) = (old.items.as_array(), new.items.as_array()) else {
+    let same_person = recipient(old.1) == recipient(new.1);
+    let (Some(before), Some(now)) = (old.0.as_array(), new.0.as_array()) else {
         return false;
     };
-    old.bot_id == new.bot_id
-        && old.shop_origin == new.shop_origin
-        && before.iter().any(|a| {
-            now.iter().any(|b| match (row(a), row(b)) {
-                (Some(a), Some(b)) => a == b,
-                _ => same_person && name(a) == name(b),
-            })
+    before.iter().any(|a| {
+        now.iter().any(|b| match (row(a), row(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => same_person && name(a) == name(b),
         })
+    })
 }
 
 /// Saves a new order. Older pay cards for the same purchase close with it, so only one can be paid;
@@ -482,7 +487,7 @@ fn same_delivery(
                     from: &["awaiting_approval"],
                     to: "cancelled",
                     actor: "server",
-                    detail: "another delivery".into(),
+                    detail: super::store::NEW_DELIVERY.into(),
                     finished: true,
                     ..Default::default()
                 },

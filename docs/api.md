@@ -1269,7 +1269,7 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
   `totalCents` equal to the approved total (required; another total makes the order `unknown`, never
   `failed`, because the money may have moved) and, with a sandbox, with the browser on the shop's
   origin (a browser that cannot be asked counts as a mismatch). `declined` and `failed` from
-  `paying` also need the user's "Fertig". `price_changed` is refused once the user tapped "Fertig", and with `COMPUTER=mac`
+  `paying` also need the user's "Fertig". `price_changed` is refused once the user tapped "Fertig" or the server clicked (path B), and with `COMPUTER=mac`
   while the user is paying (`paying`, `waiting_3ds`): a new card would ask for the money twice. Other values: `declined`, `failed`,
   `waiting_3ds` (after a "Fertig" that no longer counts: the user gets a new handoff card), `price_changed` (needs the new `totalCents`; the old order never pays and a successor
   order with a new card is created), `shipped`, `out_for_delivery`, `delivered`, `problem`. Errors:
@@ -1279,7 +1279,7 @@ treats an order as allowed without the card. Orbi routes (`botctl cart|order|par
 
 Order states: `awaiting_approval`, `approved`, `paying`, `waiting_3ds`, `paid`, `shipped`,
 `out_for_delivery`, `delivered`, `problem`, `declined`, `failed`, `cancelled`, `expired`,
-`price_changed`, `unknown` (restart or 30 minutes while paying, or a paid total that differs; never retried; only the
+`price_changed`, `unknown` (restart or 30 minutes while paying, "Gerade nicht" after the server's click, or a paid total that differs; never retried; only the
 user can settle it as `paid`, see `confirm-paid`). Every change is a compare-and-set
 with a row in `order_events`.
 
@@ -1327,7 +1327,11 @@ User routes (app and `botctl app`):
   The card paid with or saved becomes the default (`vault.defaultCard`), offered first on the next pay card. One compare-and-set `awaiting_approval → approved`; a
   second submit answers `order_state` 409. While another order of the same Orbi is `approved`, `paying` or `waiting_3ds`
   (or its form is still being emptied) the answer is `payment_busy` 409, during a lesson on the live screen
-  `recording_active` 409, and this card stays open (not with `COMPUTER=mac`, where the user's own browser keeps both pages). An order still `approved` when its payment broke off, or after
+  `recording_active` 409, and this card stays open (not with `COMPUTER=mac`, where the user's own browser keeps both pages).
+  The same `payment_busy` comes while the Orbi still has to build the checkout of another purchase at this shop again (path B).
+  When the Orbi's own browser would be filled (path B) and the same Orbi made a newer order at this shop, whatever became
+  of it, or is building an older one again (this rule, or another address or gift), that checkout took the place of this one: nothing is paid, the order becomes `cancelled`, its card `replaced`, the
+  answer is `order_state` 409, and the Orbi is woken to build the checkout again with a new `idemKey`. An order still `approved` when its payment broke off, or after
   10 minutes, becomes `cancelled` (nothing was sent). Answer `{status:"paying", last4}`. The server then reads the checkout total
   (a different total gives `price_changed` and a new pay card before any card data leaves), moves `approved → paying`
   once and fills and submits the checkout once with a pay recipe (`shop/recipes.rs`). Declined: `declined` and a new pay
@@ -1337,8 +1341,10 @@ User routes (app and `botctl app`):
   (`shop/pay_own.rs`) fills the Orbi's own browser with the Orbi paused, only when the page is on the shop's origin, its
   one total equals the order (else `price_changed` and a new pay card first) and the card fields are found by
   `autocomplete` (with fallbacks); one fill batch on stdin, one click, then the server waits for the page to leave the
-  form. Left: the order stays `paying` with `confirmedByUser`, and the Orbi reads the page and reports `paid`. Declined
-  words: `declined` and a new pay card. 3-D Secure after the click: the live-screen handoff. Still on the form: the fields
+  form. A browser on another page of the shop is sent back to `checkoutUrl` once. Left: card fields that still hold a
+  value are cleared, the order stays `paying` with `confirmedByUser`, and the Orbi reads the page and reports `paid`. Declined
+  words: `declined` and a new pay card. 3-D Secure after the click: the live-screen handoff; "Gerade nicht" there makes
+  the order `unknown`, not `cancelled`, because the server has already clicked. Still on the form: the fields
   are cleared (or the page reloaded) before the Orbi runs again, and the order is `unknown`. Unknown fields, a foreign
   payment frame, 3-D Secure or a CAPTCHA before the fill, or no recipe on a local server: the live-screen handoff
   (path A). The Orbi's `paid`, `declined` or `failed` report closes the pay card. Saved card details

@@ -6,10 +6,10 @@
 //! before any card value flows); the card fields are in the page itself or in a frame of a known
 //! payment provider (`frame_trusted`), never in any other frame; each field is typed and checked,
 //! and the page is read once more, all before the order counts as `paying`; then one click. After
-//! it the server waits until the page leaves the card form. A page that stays gets its fields
-//! cleared (or is reloaded) before the Orbi runs again. Unknown fields, 3-D Secure or a CAPTCHA
-//! fall back to path A, the live screen. Card values live in memory only: never in the database,
-//! a log, a process argument or the chat.
+//! it the server waits until the page leaves the card form. A page that stays, or that still holds
+//! the card at another address, gets its fields cleared (or is reloaded) before the Orbi runs
+//! again. Unknown fields, 3-D Secure or a CAPTCHA fall back to path A, the live screen. Card values
+//! live in memory only: never in the database, a log, a process argument or the chat.
 
 use super::pay_c::{self, CardValues};
 use super::store::{Move, Order};
@@ -31,6 +31,12 @@ const FORM_ROUNDS: usize = 12;
 const LATE_ROUNDS: usize = 4;
 /// A page that left the form is looked at again: the bank's page often comes a moment later.
 const LEFT_ROUNDS: usize = 3;
+/// How often in a row a page of the shop has to look like no checkout before the checkout is opened.
+const ELSEWHERE_ROUNDS: usize = 4;
+
+/// The detail of `approved → paying` right before the server's click: from then on the shop may
+/// have the money.
+pub(super) const CLICKS: &str = "pay card, own browser";
 
 /// One marked field and where it is.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
@@ -405,6 +411,30 @@ pub fn possible(app: &App) -> bool {
     app.pc.can_pay_in_browser() && app.browser()
 }
 
+/// Whether the browser shows another page of the shop, for example the article the Orbi looked at
+/// after the pay card came: another path, and nothing on it that a checkout has. In doubt `false`:
+/// opening the checkout again throws away what stands in it.
+fn not_the_checkout(scan: &Scan, checkout_url: &str) -> bool {
+    let path = |url: &str| {
+        reqwest::Url::parse(url)
+            .ok()
+            .map(|url| url.path().trim_end_matches('/').to_string())
+    };
+    let (Some(here), Some(checkout)) = (path(&scan.url), path(checkout_url)) else {
+        return false;
+    };
+    let like_a_checkout = !scan.fields.is_empty()
+        || scan.submit.is_some()
+        || scan.total.is_some()
+        || scan.unclear
+        || scan.method
+        || scan.foreign_frame
+        || scan.captcha
+        || scan.three_ds
+        || scan.bank_asks;
+    here != checkout && !like_a_checkout
+}
+
 /// The checkout with its card form, waited for: fields of a provider load late, some shops show
 /// them only after "Kreditkarte" was chosen, and the Orbi may have closed its browser.
 fn find_form(
@@ -414,7 +444,7 @@ fn find_form(
 ) -> Result<(Scan, Before), String> {
     let (mut opened, mut chosen) = (false, false);
     let mut last = Err("Der Browser des Orbis antwortet nicht.".to_string());
-    let (mut dearer, mut without_cvc) = (0, 0);
+    let (mut dearer, mut without_cvc, mut elsewhere) = (0, 0, 0);
     for round in 0..FORM_ROUNDS {
         if round > 0 {
             browser.wait();
@@ -429,6 +459,16 @@ fn find_form(
             Err(_) => continue,
         };
         if origin_of(&scan.url).as_deref() != Some(order.shop_origin.as_str()) && !opened {
+            opened = true;
+            let _ = browser.open(&order.checkout_url);
+            continue;
+        }
+        elsewhere = if not_the_checkout(&scan, &order.checkout_url) {
+            elsewhere + 1
+        } else {
+            0
+        };
+        if elsewhere >= ELSEWHERE_ROUNDS && !opened {
             opened = true;
             let _ = browser.open(&order.checkout_url);
             continue;
@@ -597,7 +637,7 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
                 from: &["approved"],
                 to: "paying",
                 actor: "user",
-                detail: "pay card, own browser".into(),
+                detail: CLICKS.into(),
                 attempt_up: true,
                 ..Default::default()
             },
@@ -647,6 +687,9 @@ pub fn run(app: &Arc<App>, order: &Order, card: CardValues, browser: &mut dyn Ow
     }
     match outcome {
         After::Left => {
+            // The address changed, but the filled form may still stand there ("Bitte prüfe deine
+            // Angaben"): the Orbi reads this page next.
+            clean_if_filled(browser);
             // The submit was the user's approval and the server saw the form go: the Orbi's
             // report counts like after "Fertig" on the live screen.
             app.db
@@ -728,6 +771,15 @@ fn clean(browser: &mut dyn OwnBrowser, form: &Scan) {
     browser.close();
 }
 
+/// Empties the card fields when one of them still holds a value. Touches nothing else.
+fn clean_if_filled(browser: &mut dyn OwnBrowser) {
+    if let Ok(scan) = browser.scan()
+        && scan.number_filled
+    {
+        clean(browser, &scan);
+    }
+}
+
 /// Empties the card fields of a payment that still runs, without leaving its page: the user may be
 /// about to go on there. `false`: a value may still stand in the form.
 pub fn clear_for_the_orbi(browser: &mut dyn OwnBrowser) -> bool {
@@ -743,12 +795,7 @@ pub fn clear_for_the_orbi(browser: &mut dyn OwnBrowser) -> bool {
 /// Empties card fields the user filled on the live screen, before the Orbi reads the page again
 /// (a card that was declined there would still stand in the form). Touches nothing else.
 pub fn clean_after_handoff(app: &Arc<App>, order: &Order) {
-    let mut browser = AgentBrowser::new(app, order);
-    if let Ok(scan) = browser.scan()
-        && scan.number_filled
-    {
-        clean(&mut browser, &scan);
-    }
+    clean_if_filled(&mut AgentBrowser::new(app, order));
 }
 
 /// The order's address from the vault, as far as it is there.
@@ -1538,6 +1585,7 @@ mod tests {
         let browser = fake(&app, &bot, vec![checkout(), checkout(), done]);
         let browser = drive(&app, &order, browser).await;
         assert_eq!(browser.clicks, 1);
+        assert_eq!(browser.log, ["fill", "click"], "the page is left alone");
         let now = app.db.order(&order.id).unwrap();
         assert_eq!(now.status, "paying");
         assert!(now.confirmed_by_user, "the Orbi's report counts");
@@ -1621,6 +1669,123 @@ mod tests {
         let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
         assert_eq!(browser.log, ["card", "fill", "click"]);
         assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+    }
+
+    /// The Orbi looked at another article of the shop after the pay card came: the checkout is opened
+    /// once, and the payment goes on there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_browser_on_another_page_of_the_shop_goes_back_to_the_checkout() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let article = Scan {
+            url: format!("{SHOP}/produkt/1"),
+            ..Default::default()
+        };
+        let mut done = checkout();
+        done.url = format!("{SHOP}/confirm/A-1");
+        done.fields.clear();
+        let mut scans = vec![article; 4];
+        scans.extend([checkout(), checkout(), done.clone()]);
+        let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
+        let opened = format!("open {SHOP}/checkout");
+        assert_eq!(browser.log, [opened.as_str(), "fill", "click"]);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+
+        // The checkout itself, with fields that load late, keeps what stands in it.
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let loading = Scan {
+            url: format!("{SHOP}/checkout/?step=2"),
+            ..Default::default()
+        };
+        let mut scans = vec![loading; 6];
+        scans.extend([checkout(), checkout(), done]);
+        let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
+        assert_eq!(browser.log, ["fill", "click"]);
+    }
+
+    #[test]
+    fn a_page_with_a_sign_of_a_checkout_is_never_left() {
+        let url = format!("{SHOP}/checkout");
+        let on = |change: fn(&mut Scan)| {
+            let mut scan = Scan {
+                url: format!("{SHOP}/checkout/payment"),
+                ..Default::default()
+            };
+            change(&mut scan);
+            not_the_checkout(&scan, &url)
+        };
+        assert!(on(|_| {}));
+        assert!(!on(|s| s.url = format!("{SHOP}/checkout/#pay")));
+        assert!(!on(|s| s.url = "about".into()));
+        assert!(!on(|s| s.fields = vec![field("zip")]));
+        assert!(!on(|s| s.submit = Some((vec![], SHOP.into()))));
+        assert!(!on(|s| s.total = Some("12,90".into())));
+        assert!(!on(|s| s.unclear = true));
+        assert!(!on(|s| s.method = true));
+        assert!(!on(|s| s.foreign_frame = true));
+        assert!(!on(|s| s.captcha = true));
+        assert!(!on(|s| s.three_ds = true));
+        assert!(!on(|s| s.bank_asks = true));
+    }
+
+    /// "Gerade nicht" after the server's click: the thank-you page only names the bank's check, so
+    /// the money may be gone. Nobody books "nicht bestellt", and the user can say that it was paid.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn not_now_after_the_servers_click_is_unclear_and_can_be_settled() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let mut thanks = checkout();
+        thanks.url = format!("{SHOP}/confirm/A-1");
+        thanks.fields.clear();
+        thanks.bank_words = true;
+        let scans = vec![checkout(), checkout(), thanks];
+        let browser = drive(&app, &order, fake(&app, &bot, scans)).await;
+        assert_eq!(browser.clicks, 1);
+        // Another price now would be a second pay card for money that may be gone.
+        let dearer = json!({"status": "price_changed", "totalCents": 1390});
+        let refused = super::super::pay_a::claim(&app, &bot, &order.id, &dearer).await;
+        assert_eq!(refused.unwrap_err().code, "order_state");
+        assert_eq!(app.db.order(&order.id).unwrap().status, "paying");
+        super::super::pay_a::handoff_answered(&app, &bot, &order.id, false);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "unknown");
+        let card = app.db.order_cards(&order, "payCard").remove(0);
+        assert_eq!(card.card.unwrap()["status"], "unknown");
+        assert!(chat(&app, &bot).contains("schon auf Bezahlen geklickt"));
+        let paid = super::super::pay_a::confirm_paid(&app, &order.id);
+        assert_eq!(paid.unwrap().status, "paid");
+
+        // Without a click of the server (path A) only the user could have paid: nothing is bought.
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let mut foreign = checkout();
+        foreign.url = "https://evil.example/checkout".into();
+        let browser = drive(&app, &order, fake(&app, &bot, vec![foreign])).await;
+        assert_eq!(browser.clicks, 0);
+        super::super::pay_a::handoff_answered(&app, &bot, &order.id, false);
+        assert_eq!(app.db.order(&order.id).unwrap().status, "cancelled");
+    }
+
+    /// The shop refuses in place: another address, the same form, still filled. The Orbi reads this
+    /// page next, so the fields are emptied while it is still paused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_filled_form_at_a_new_address_is_emptied_before_the_orbi_runs() {
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "none", None, None, true).id;
+        let order = approved_order(&app, &bot).await;
+        let mut again = checkout();
+        again.url = format!("{SHOP}/checkout?error=1");
+        again.number_filled = true;
+        let browser = fake(&app, &bot, vec![checkout(), checkout(), again]);
+        let browser = drive(&app, &order, browser).await;
+        assert_eq!(browser.log, ["fill", "click", "clear paused=true"]);
+        let now = app.db.order(&order.id).unwrap();
+        assert_eq!(now.status, "paying");
+        assert!(now.confirmed_by_user && !app.is_paused(&bot));
     }
 
     /// A field that swallows its value, a button that stays off, a total that moved after the

@@ -300,6 +300,11 @@ fn watch_row(r: &Row) -> rusqlite::Result<Watch> {
     })
 }
 
+/// The `cancelled` details of an open order that was closed so that the Orbi builds its checkout again.
+pub(super) const CHECKOUT_TAKEN: &str = "another checkout is open";
+pub(super) const NEW_ADDRESS: &str = "another address";
+pub(super) const NEW_DELIVERY: &str = "another delivery";
+
 impl Db {
     // ------------------------------------------------------------ cart
 
@@ -499,6 +504,49 @@ impl Db {
         )?;
         let orders = s
             .query_map([bot_id], order_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(orders)
+    }
+
+    /// Whether another purchase at the shop of `order` came into the Orbi's browser after `order` was
+    /// made: a newer order, or an older one that was closed since and is being built again. By the
+    /// ids of the events, two of them can have the same time.
+    pub fn order_overtaken(&self, order: &Order) -> DbResult<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM order_events e JOIN orders o ON o.id = e.order_id
+               WHERE o.bot_id = ?1 AND o.shop_origin = ?2 AND o.id != ?3
+                 AND e.id > (SELECT MIN(id) FROM order_events WHERE order_id = ?3)
+                 AND (e.from_status IS NULL
+                   OR (e.to_status = 'cancelled' AND e.detail IN (?4, ?5, ?6))))",
+            params![
+                order.bot_id,
+                order.shop_origin,
+                order.id,
+                CHECKOUT_TAKEN,
+                NEW_ADDRESS,
+                NEW_DELIVERY
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The closed orders of this Orbi at this shop that it still has to build again: the [event] that
+    /// names one waits or runs. An error is not "none": money hangs on it.
+    pub fn orders_rebuilding(&self, bot_id: &str, origin: &str) -> DbResult<Vec<Order>> {
+        let c = self.conn();
+        let mut s = c.prepare(
+            "SELECT * FROM orders o WHERE bot_id = ?1 AND shop_origin = ?2 AND status = 'cancelled'
+               AND EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.to_status = 'cancelled'
+                             AND e.detail IN (?3, ?4, ?5))
+               AND EXISTS (SELECT 1 FROM messages m WHERE m.bot_id = ?1 AND m.role = 'event'
+                             AND m.status IN ('queued', 'running') AND instr(m.text, o.id) > 0)
+             ORDER BY created_at",
+        )?;
+        let orders = s
+            .query_map(
+                params![bot_id, origin, CHECKOUT_TAKEN, NEW_ADDRESS, NEW_DELIVERY],
+                order_row,
+            )?
             .collect::<Result<_, _>>()?;
         Ok(orders)
     }
