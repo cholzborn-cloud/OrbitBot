@@ -206,6 +206,14 @@ test('settings: an own rule set in another window gets its row here, and loses i
     await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Alles erlauben');
     await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: null } });
     await expect(own(page)).toHaveCount(0);
+    // The same for a rule that was chosen in this window.
+    await pick(page);
+    const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(`/api/bots/${bot.id}`));
+    await chooseOption(page, `#approval-${bot.id}`, 'all');
+    await saved;
+    await expect(page.locator(`#approval-${bot.id} .select__trigger`)).toContainText('Alles erlauben');
+    await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: null } });
+    await expect(own(page)).toHaveCount(0);
   } finally {
     await request.patch(`/api/bots/${bot.id}`, { data: { approvalMode: before.approvalModeOwn ? before.approvalMode : null } });
   }

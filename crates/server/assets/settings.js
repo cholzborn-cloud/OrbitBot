@@ -1897,6 +1897,7 @@ async function saveField(input, leaving = false) {
     const id = input.id.slice(9);
     if (input.value === 'standard') ownPicked.delete(id);
     await saveBotMode(id, input.value);
+    if (bots().some(bot => bot.id === id && ownsMode(bot))) ownPicked.delete(id); // the rule keeps the row now; a refused one leaves it picked
     render();
     return;
   }
@@ -2090,7 +2091,7 @@ let ownTimer = 0;
 /** An own rule set in another window gets its row here, and one that went back to the standard loses it. Never under an open list. */
 function followOwnRules() {
   clearTimeout(ownTimer);
-  if (currentPage !== 'security' || !currentSettings || !root?.classList.contains('open')) return;
+  if (currentPage !== 'security' || !currentSettings || loadError || !root?.classList.contains('open')) return;
   const shown = [...content.querySelectorAll('.cell-select[id^="approval-"]')].map(field => field.id.slice(9));
   const wanted = bots().filter(bot => ownsMode(bot) || ownPicked.has(bot.id)).map(bot => bot.id);
   if (shown.join() === wanted.join()) return;
