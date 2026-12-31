@@ -466,6 +466,10 @@ function build() {
   $('#chatFeed').addEventListener('input', feedInput);
   for (const type of ['change', 'input', 'click', 'keydown']) $('#chatFeed').addEventListener(type, feedBatch);
   $('#chatFeed').addEventListener('toggle', feedBatch, true); // toggle does not bubble
+  // Safari gives a pressed button no focus and takes it from the message: the bar a tap brought would be gone before the finger lifts.
+  $('#chatFeed').addEventListener('mousedown', event => {
+    if (event.target.closest('.chat-hover') && matchMedia('(hover: none)').matches) event.preventDefault();
+  });
   $('#chatFeed').addEventListener('contextmenu', event => {
     const entry = event.target.closest('[data-message-id]'); if (!entry || event.target.closest('input, textarea')) return;
     event.preventDefault(); openMessageMenu(entry.dataset.messageId, { x: event.clientX, y: event.clientY });
@@ -503,6 +507,14 @@ function build() {
     feed.scrollTop = end; // pinned at once: a smooth chase lags and jitters while cards grow
   }).observe($('#chatColumn'));
   new ResizeObserver(() => fitFeed()).observe($('#chatComposer'));
+  // A lower window (dragged smaller, a phone turned on its side) keeps the end in sight. The browser keeps the top instead.
+  let feedHeight = 0;
+  new ResizeObserver(() => {
+    const feed = $('#chatFeed'), lost = feedHeight - feed.clientHeight;
+    feedHeight = feed.clientHeight;
+    if (lost <= 0 || !activeKey || loadingOlder || unreadPill?.gliding || seen.get(activeKey) === false || feedEnd(feed) - feed.scrollTop - lost >= NEAR_BOTTOM) return;
+    layoutChanged(); feed.scrollTop = feedEnd(feed);
+  }).observe($('#chatFeed'), { box: 'border-box' }); // the padding inside changes with the input bar: that is fitFeed's
   // Another width (window, panel, the name of another model) changes how much text fits beside the buttons.
   let widths = '';
   const fit = new ResizeObserver(() => {

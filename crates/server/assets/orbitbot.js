@@ -9,6 +9,12 @@ import './core/slider.js';
 
 iconize();
 
+// Safari on an iPhone or iPad zooms into every field with text under 16 px and stays there. This stops that; two fingers still
+// zoom there. Elsewhere the limit would take the zoom away, so only there.
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+  document.querySelector('meta[name="viewport"]').content += ',maximum-scale=1';
+}
+
 // No native right-click menu (it offers "Reload"). The app's own menus call preventDefault themselves.
 document.addEventListener('contextmenu', event => event.preventDefault(), true);
 
@@ -17,7 +23,12 @@ document.addEventListener('click', event => {
   if (event.target.isConnected && !event.target.closest('.pop, .popover, [aria-haspopup], #modelSel')) closePops(); // a press that rebuilt its own menu is inside it
 });
 // Escape closes menus in core/ui.js (the submenu first); here it only closes the mobile navigation.
-document.addEventListener('keydown', event => { if (event.key === 'Escape') document.body.classList.remove('nav-open'); });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !document.body.classList.contains('nav-open')) return;
+  const held = document.activeElement?.closest('.side');
+  document.body.classList.remove('nav-open');
+  if (held) $('#toggleSide').focus({ preventScroll: true }); // back to the button that opens it
+});
 
 // A server that does not answer yet (starting, a lost tunnel) is no dead end: the page tries again
 // by itself after 1, 2, 5, then every 10 s, and the button tries at once.

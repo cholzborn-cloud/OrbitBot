@@ -358,14 +358,18 @@ export async function reloadState({ quiet = false } = {}) {
 
 /** Opens a direct or group chat; resolves once it is the current chat. */
 export async function selectChat(type, id) {
+  const held = document.body.classList.contains('nav-open') && document.activeElement?.closest('.side');
   document.body.classList.remove('nav-open');
   let chat = type === 'group' ? groupById(id) : botById(id);
   if (!chat) { await reloadState().catch(() => {}); chat = type === 'group' ? groupById(id) : botById(id); }
   if (!chat) return false;
+  // On a phone the right panel lies over the chat: who picks a chat wants to see it, not the details of the last one.
+  if (nav.get().panel && matchMedia('(max-width: 760px)').matches) nav.setPanel(null);
   if (!(store.get().currentType === type && store.get().current?.id === id)) {
     store.set({ current: chat, currentType: type });
   }
   router.write(type, id);
+  if (held) document.querySelector('#pill')?.focus({ preventScroll: true }); // the row goes with the navigation: the keyboard goes on in the chat (now shown, also after the pair page)
   return true;
 }
 
@@ -507,6 +511,13 @@ export function applySettings(patch = {}) {
   window.dispatchEvent(new CustomEvent('orbit:theme', { detail: { theme } }));
 }
 
+/** The look picked in the first-run setup, shown until it is saved or dropped (null): settings that arrive meanwhile keep it. */
+let themePreview = null;
+export function previewTheme(theme) {
+  themePreview = theme || null;
+  applySettings({ theme: themePreview || store.get().appSettings?.theme || 'dark' });
+}
+
 systemTheme.addEventListener('change', () => {
   if (uiSettings.theme === 'system') applySettings();
 });
@@ -527,7 +538,7 @@ export function applyAppSettings(value) {
   }
   serverSide = { categories: Array.isArray(value.orbiCategories) ? value.orbiCategories : [], pins: Array.isArray(value.pins) ? value.pins : null };
   store.set({ appSettings: value, archived: archiveOf(value), ...shownSide() });
-  applySettings({ theme: value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
+  applySettings({ theme: themePreview || value.theme || 'dark', reduceMotion: motionValue(value.reduceMotion), accent: DEFAULT_ACCENT });
   const sidebar = value.sidebar;
   if (!sidebar) return;
   applyingServer = true;

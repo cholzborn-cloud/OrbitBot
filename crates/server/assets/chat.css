@@ -270,8 +270,8 @@
 .chat-reactions { display: flex; flex-wrap: wrap; gap: 4px; }
 /* The hover bar: three quiet icons beside the message, right of the Orbi's bubble and left of the user's,
    centred on it. It shows while the pointer is over the message (devices with a pointer), a keyboard focus is in it or
-   its popover is open (data-open, cleared after the popover gave the focus back); on touch the long press opens the
-   menu. Hidden it is only transparent, not invisible: Tab from the bubble blurs the bubble before the button takes the
+   its popover is open (data-open, cleared after the popover gave the focus back); on touch a tap on the message shows it
+   (chat.js keeps the focus there) and the long press opens the menu. Hidden it is only transparent, not invisible: Tab from the bubble blurs the bubble before the button takes the
    focus, and an invisible button could not take it (reduced motion leaves no transition delay to bridge that). The
    padding on the bubble's side bridges the gap, so the pointer can move over to it. A run narrower than the widest
    bubble (560 px) plus the bar (92 px), or an entry as wide as the run (a lone table), puts it on the bubble's top corner instead, with 32 px buttons for a finger,
@@ -287,6 +287,8 @@
 .chat-hover .button:is(:hover, [aria-expanded="true"]) { color: var(--text-primaer); }
 @media (hover: hover) { .chat-entry:hover > .chat-hover { opacity: 1; pointer-events: auto; } }
 .chat-entry:has(:focus-visible) > .chat-hover, .chat-hover[data-open] { opacity: 1; pointer-events: auto; }
+/* A finger has no hover, and an iPhone sends no `contextmenu` on a long press: a tap on the message shows its actions. */
+@media (hover: none) { .chat-entry:has(> .chat-bubble:focus, > .chat-hover :focus) > .chat-hover { opacity: 1; pointer-events: auto; } }
 @container (width < 720px) {
   .chat-hover { --hover-w: 100px; /* three 32 px buttons and the padding */ top: -24px; left: max(0px, calc(100% - var(--hover-w) - 8px)); right: auto; padding: 2px; transform: none; border-radius: var(--radius-zeile); background: var(--flaeche-erhoeht); box-shadow: var(--schatten-menue); }
   .from-user .chat-hover { left: auto; right: max(0px, calc(100% - var(--hover-w) - 8px)); padding: 2px; }
@@ -506,7 +508,7 @@ input.chat-subject:not(:focus) { text-overflow: ellipsis; } /* a long subject en
 @keyframes fg-tick { from { scale: .6; opacity: 0; } }
 .is-settling .batch-card__result { animation: orbit-fade-in var(--orbit-dur-slow) var(--orbit-ease-out) calc(0ms - var(--age, 0ms)) backwards; }
 
-.chat-hello { margin: 14vh auto 0; max-width: 520px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+.chat-hello { margin: 14vh auto 0; max-width: min(520px, 100%); overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
 .chat-hello h2 { font: var(--t-seitentitel); letter-spacing: var(--ls); }
 .chat-hello p { max-width: 400px; color: var(--text-sekundaer); font: var(--t-text); }
 .chat-hello .orbi { margin-bottom: 8px; }

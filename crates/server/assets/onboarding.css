@@ -253,3 +253,10 @@ html:not(.ob-clear) body::before { content: ""; position: fixed; top: calc(50% -
   :root:not([data-motion="allow"]) .ob :not(.loading-ring, .loading-bar > i) { transition: none !important; animation: none !important; }
 }
 html[data-motion="reduce"] .ob :not(.loading-ring, .loading-bar > i) { transition: none !important; animation: none !important; }
+
+/* The narrowest phones (320 px, also a small iPhone with larger text): the row at the top has no room for the empty traffic-light slot. */
+@media (max-width: 359px) {
+  body.ob-open .window-bar { display: none; }
+  .ob-back { left: 12px; }
+  .ob-dots { left: 96px; }
+}

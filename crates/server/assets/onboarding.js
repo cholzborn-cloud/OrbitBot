@@ -5,7 +5,7 @@
 // (GET /api/setup). "Warten" appears only if that is not finished yet.
 // Shown while the server reports setupDone: false (a brand-new installation). The Mac app's
 // native side is reached only through the allowlisted commands of ADR 7.
-import { api, applySettings, settings as shownSettings, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
+import { api, previewTheme, saveSettings, botById, can, groupById, hasNative, nativeInvoke, nav, onServerEvent, putSavedBot, reloadState, selectChat, store } from './core/app.js';
 import { composing, esc, reducedMotion, germanError, loadingRing, loadingText, setBusy, loadingBar, setBar, pillTabs, trapFocus, AVATAR_COLORS, AVATAR_FONTS, fieldLine } from './core/ui.js';
 import { brandLogo, svg } from './core/icons.js';
 import { segmentHtml, hydrateSegment } from './core/segment.js';
@@ -508,7 +508,7 @@ function stepName() {
   // Preview an explicit choice only. Opening setup must never write a theme.
   const look = h('div', 'ob-look');
   look.innerHTML = `<span>${t('Aussehen der App', 'Look of the app')}</span>`;
-  const themeTabs = pillTabs({ items: [{ value: 'light', label: t('Hell', 'Light') }, { value: 'dark', label: t('Dunkel', 'Dark') }, { value: 'system', label: 'System' }], value: S.theme || store.get().appSettings?.theme || 'dark', label: t('Aussehen der App', 'Look of the app'), onChange: theme => { set({ theme }); applySettings({ theme }); } });
+  const themeTabs = pillTabs({ items: [{ value: 'light', label: t('Hell', 'Light') }, { value: 'dark', label: t('Dunkel', 'Dark') }, { value: 'system', label: 'System' }], value: S.theme || store.get().appSettings?.theme || 'dark', label: t('Aussehen der App', 'Look of the app'), onChange: theme => { set({ theme }); previewTheme(theme); } });
   look.append(themeTabs);
   form.querySelector('[type=submit]').before(look);
   const field = person.closest('.fld'), errorEl = fieldLine(field);
@@ -1082,6 +1082,8 @@ function stepSave() {
         const field = key === 'person' ? 'name' : key;
         if ((!S.edited || S.edited[key]) && S[key] !== (settings[field] || START[key])) patch[field] = S[key];
       }
+      // An avatar without a colour is grey: the one the first setup shows as chosen is saved too, also when nobody tapped it.
+      if (!settings.avatarColor && (!S.repeat || S.edited?.avatarColor)) patch.avatarColor = S.avatarColor;
       if (S.theme && S.theme !== settings.theme) patch.theme = S.theme;
       // Reading the Mac's notification permission is optional here: if it fails, the setup still saves.
       const allowed = NATIVE && S.notifications && !settings.notifications?.enabled && (await native('permission_status').catch(() => null))?.notifications === true;
@@ -1248,14 +1250,7 @@ function render() {
 function cancel() {
   if (ui.saving) return;
   if (S.step === 'done') return finish(S.botId);
-  finish(); // first: keepTheme must be gone before the stored look comes back
-  if (S.theme) applySettings({ theme: store.get().appSettings?.theme || 'dark' });
-}
-
-/** Server settings that arrive during setup carry the stored look; the one chosen here stays until it is saved. Put off by
- *  a microtask (before the next frame): applyAppSettings stores first and applies the server's look afterwards. */
-function keepTheme() {
-  queueMicrotask(() => { if (ui && S.step !== 'done' && S.theme && shownSettings().theme !== S.theme) applySettings({ theme: S.theme }); });
+  finish();
 }
 
 /** Provider dialogs have their own keyboard handling above the setup layer. */
@@ -1287,7 +1282,7 @@ function start({ repeat = false, bot } = {}) {
   if (S.step === 'save') S.step = S.saveFrom || 'orbi'; // resume before any write
   if (!stepOrder().includes(S.step)) S.step = 'welcome';
   if (S.step === 'welcome' && (NATIVE || repeat)) S.step = 'name';
-  if (S.theme) applySettings({ theme: S.theme });
+  if (S.theme) previewTheme(S.theme);
   const root = h('div', 'ob');
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
@@ -1315,7 +1310,6 @@ function start({ repeat = false, bot } = {}) {
   document.body.classList.add('ob-open'); // the window bar (orbitbot.css)
   root.focus({ preventScroll: true });
   addEventListener('keydown', keyLock, true);
-  addEventListener('orbit:theme', keepTheme);
   save();
   render();
   if (!intro) ui.stage.static(); // already in place: no fly-in after the app's own window
@@ -1335,8 +1329,8 @@ function finish(botId) {
   ui.step.abort();
   ui.stage.destroy();
   ui = null;
+  if (S.theme) previewTheme(null); // the saved look again
   removeEventListener('keydown', keyLock, true);
-  removeEventListener('orbit:theme', keepTheme);
   root?.remove();
   document.body.classList.remove('ob-open');
   const app = document.querySelector('.app');

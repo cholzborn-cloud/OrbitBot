@@ -117,3 +117,44 @@ test('420 wide: the hint under the shared instructions has its own lines above t
   expect(hint.width).toBeGreaterThan(200);
   expect(hint.y + hint.height).toBeLessThanOrEqual(button.y);
 });
+
+test('480 wide, keyboard only: Escape goes back to the sidebar button, a picked chat takes the focus along', async ({ page }) => {
+  const errors = await start(page, 480, 700);
+  const toggle = page.locator('.window-bar #toggleSide'), row = page.locator('.side .sb-tile, .side .sb-row').first();
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('body')).toHaveClass(/nav-open/);
+  await row.focus();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('body')).not.toHaveClass(/nav-open/);
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Enter');
+  await row.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('body')).not.toHaveClass(/nav-open/);
+  await expect(page.locator('#pill')).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('a lower window keeps the end of the chat in sight, and the spot of who reads further up', async ({ page, request }) => {
+  const [bot] = await (await request.get('/api/bots')).json();
+  const list = Array.from({ length: 30 }, (_, n) => ({ id: 9000 + n, botId: bot.id, role: n % 2 ? 'bot' : 'user', text: `Nachricht ${n}`, at: Date.now() - 100_000 + n * 1000, status: 'done' })).reverse();
+  await page.route(url => url.pathname === `/api/bots/${bot.id}/messages` && !url.search, route => route.fulfill({ json: list }));
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.goto(`/#bot=${bot.id}`);
+  const feed = page.locator('#chatFeed'), left = () => feed.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(page.locator('#chatColumn [data-message-id="9029"]')).toBeVisible();
+  await expect.poll(left).toBeLessThan(2);
+  await page.setViewportSize({ width: 600, height: 420 });
+  await expect.poll(left).toBeLessThan(2);
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect.poll(left).toBeLessThan(2);
+  await page.mouse.move(300, 300);
+  await page.mouse.wheel(0, -600);
+  await expect.poll(left).toBeGreaterThan(400);
+  await page.waitForTimeout(400); // the wheel has come to rest
+  const top = await feed.evaluate(el => el.scrollTop);
+  await page.setViewportSize({ width: 600, height: 420 });
+  await page.waitForTimeout(300);
+  expect(Math.abs(await feed.evaluate(el => el.scrollTop) - top)).toBeLessThan(2);
+});
