@@ -357,9 +357,21 @@ fn number_cents(number: &str) -> Option<i64> {
 }
 
 /// The words that tell a variant apart ("Größe M, schwarz" is `m` and `schwarz`). A point or comma between two
-/// digits belongs to the number: "42,5" and "42.5" are one size, and neither of them is 42.
+/// digits belongs to the number: "42,5" and "42.5" are one size, and neither of them is 42. The same goes for
+/// "42 1/2" and "42 2/3".
 fn variant_words(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    let mut text = text.to_lowercase();
+    for (sign, part, point) in [
+        ("½", " 1/2", ".5"),
+        ("⅓", " 1/3", ".33"),
+        ("⅔", " 2/3", ".67"),
+    ] {
+        text = text.replace(&format!(" {sign}"), sign).replace(sign, part);
+        for digit in '0'..='9' {
+            text = text.replace(&format!("{digit}{part}"), &format!("{digit}{point}"));
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
     let digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
     let text: String = chars
         .iter()
@@ -453,12 +465,32 @@ fn has_traits(node: &Value) -> bool {
     })
 }
 
+/// The offers of a product as a list, also the ones inside an `AggregateOffer`.
+fn offers_of(node: &Value) -> Option<&Vec<Value>> {
+    let offers = &node["offers"];
+    offers.as_array().or_else(|| offers["offers"].as_array())
+}
+
+/// Whether the entries of a list say which one each of them is: by a size or a colour, or by names that differ
+/// ("Schwarz / 42", "Schwarz / 43").
+fn told_apart(entries: &[&Value]) -> bool {
+    let mut names: Vec<Vec<String>> = entries
+        .iter()
+        .map(|node| words_of(node, &["name"], false))
+        .filter(|words| !words.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    let traits = entries
+        .iter()
+        .filter(|node| has_traits(node) || narrowed(node));
+    names.len() >= 2 || traits.count() >= 2
+}
+
 /// Whether an entry holds choices of its own, among which `offer_of` has applied the wish already.
 fn narrowed(node: &Value) -> bool {
     !node["hasVariant"].is_null()
-        || node["offers"]
-            .as_array()
-            .is_some_and(|list| list.iter().filter(|o| has_traits(o)).count() >= 2)
+        || offers_of(node).is_some_and(|list| told_apart(&list.iter().collect::<Vec<_>>()))
 }
 
 /// Whether several products say which one they are, and not all the same.
@@ -489,11 +521,8 @@ fn among(list: &[Value], variant: &[String], above: &Value) -> Option<Offer> {
         .iter()
         .filter_map(|node| Some((node, offer_of(node, variant)?)))
         .collect();
-    let told = entries
-        .iter()
-        .filter(|(node, _)| has_traits(node) || narrowed(node))
-        .count();
-    if variant.is_empty() || told < 2 {
+    let all: Vec<&Value> = entries.iter().map(|(node, _)| *node).collect();
+    if variant.is_empty() || !told_apart(&all) {
         return cheapest(entries.into_iter().map(|(_, offer)| offer).collect());
     }
     // An entry with choices of its own (a colour with its sizes) is wanted when one of them was.
@@ -570,7 +599,16 @@ fn offer_of(node: &Value, variant: &[String]) -> Option<Offer> {
             if let Some(offers) = map.get("offers") {
                 let found = match offers {
                     Value::Array(list) => among(list, variant, node),
-                    one => offer_of(one, variant),
+                    // The entries of an "AggregateOffer" do not repeat what the product names either.
+                    one => match one["offers"].as_array() {
+                        Some(list) => among(list, variant, node).map(|offer| Offer {
+                            currency: offer
+                                .currency
+                                .or_else(|| one.as_object().and_then(currency_of)),
+                            ..offer
+                        }),
+                        None => offer_of(one, variant),
+                    },
                 };
                 return found.map(|offer| Offer {
                     currency: offer.currency.or_else(|| currency_of(map)),
@@ -762,7 +800,11 @@ fn at_address(products: &[&Value], page: &str) -> Option<Option<Offer>> {
             .iter()
             .copied()
             .flat_map(|product| {
-                let parts = product[field].as_array().into_iter().flatten();
+                let parts = match field {
+                    "offers" => offers_of(product),
+                    _ => product[field].as_array(),
+                };
+                let parts = parts.into_iter().flatten();
                 parts.map(move |part| (product, part))
             })
             .filter(|(_, part)| here(part));
@@ -966,7 +1008,10 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     }
     let want_available = v["wantAvailable"].as_bool().unwrap_or(false);
     // "Cheaper" without a named limit comes as the price of now: only a lower one is news.
-    let now_cents = seen.and_then(|offer| offer.cents);
+    // Nobody can pay the price of a sold-out article: it reaches no limit yet.
+    let shown_cents = seen.and_then(|offer| offer.cents);
+    let sold_out = seen.is_some_and(|offer| offer.sold_out);
+    let now_cents = shown_cents.filter(|_| !sold_out);
     let asked_now = below.is_some() && below == now_cents;
     let below = below.map(|b| if asked_now { (b - 1).max(1) } else { b });
     let reached = below.zip(now_cents).is_some_and(|(b, now)| now <= b) || asked_now;
@@ -1033,7 +1078,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     if let Some(offer) = seen {
         app.db.watch_checked(
             &routine.id,
-            offer.cents,
+            now_cents,
             offer.available,
             false,
             None,
@@ -1055,7 +1100,7 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
         })
         .or(from_path)
         .unwrap_or_else(|| "Artikel".into());
-    let today = match now_cents {
+    let today = match shown_cents {
         Some(now) => format!("heute {}", price(now)),
         None => "Preis heute unbekannt".to_string(),
     };
@@ -1065,9 +1110,11 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
             "Grenze {} schon erreicht, Meldung erst, wenn es billiger wird",
             price(cents)
         ),
-        (Some(cents), Some(_)) => format!("Meldung bei {} oder weniger", price(cents)),
+        (Some(cents), _) if shown_cents.is_some() => {
+            format!("Meldung bei {} oder weniger", price(cents))
+        }
         // The page was not read: only the shop knows its currency.
-        (Some(cents), None) => format!(
+        (Some(cents), _) => format!(
             "Meldung bei {} (Währung des Shops) oder weniger",
             super::amount(cents)
         ),
@@ -1086,6 +1133,9 @@ pub fn create(app: &App, me: &str, v: &Value, seen: Option<&Offer>) -> Result<Va
     }
     if there {
         message.push_str(" Es ist jetzt schon verfügbar: Sag das sofort.");
+    }
+    if sold_out {
+        message.push_str(" Es ist gerade ausverkauft: Sag das dazu.");
     }
     status_line(app, me, "Beobachtung läuft", &line);
     Ok(json!({ "ok": true, "routineId": routine.id, "watch": watch.view(), "message": message }))
@@ -2122,6 +2172,20 @@ mod tests {
             .concat();
         let seen = parse_offer(&blocks, &[], Some("42"));
         assert_eq!(seen.and_then(|o| o.available), Some(false));
+        // Offers that tell themselves apart by their names only.
+        let titled =
+            |title: &str, stock: &str| json!({"name": title, "price": 59, "availability": stock});
+        let named = json!({"@type": "Product", "name": "Schuh",
+            "offers": [titled("Schwarz / 38", "InStock"), titled("Schwarz / 42", "OutOfStock")]});
+        assert_eq!(there(named.clone(), "Schwarz, 42"), Some(Some(false)));
+        assert_eq!(there(named, "43"), None);
+        // The list inside an "AggregateOffer": the colour stands at the product.
+        let inside = json!({"@type": "Product", "name": "Schuh", "color": "Schwarz",
+            "offers": {"@type": "AggregateOffer", "priceCurrency": "CHF",
+                "offers": [offer("38", "InStock"), offer("42", "OutOfStock")]}});
+        assert_eq!(there(inside.clone(), "Schwarz, 42"), Some(Some(false)));
+        let currency = read(inside, &[], Some("42")).and_then(|o| o.currency);
+        assert_eq!(currency.as_deref(), Some("CHF"));
         // A single offer that names no size stays readable.
         let single =
             json!({"@type": "Product", "offers": {"price": 59, "availability": "InStock"}});
@@ -2179,6 +2243,14 @@ mod tests {
         ]));
         assert_eq!(read(halves.clone(), &[], Some("42")), None);
         assert!(read(halves, &[], Some("42,5")).is_some());
+        let thirds = group(json!([
+            one("41 1/3", "rot", "InStock"),
+            one("42 2/3", "rot", "InStock")
+        ]));
+        assert_eq!(read(thirds.clone(), &[], Some("42")), None);
+        for wish in ["42 2/3", "Größe 42⅔, rot", "42 ⅔"] {
+            assert!(read(thirds.clone(), &[], Some(wish)).is_some(), "{wish}");
+        }
         let colors = group(json!([
             one("M", "Schwarz", "OutOfStock"),
             one("M", "Weiß", "InStock")
@@ -2272,6 +2344,44 @@ mod tests {
             hits(&[(60, there), (45, soon), (45, soon)]).await,
             [0, 1, 1]
         );
+    }
+
+    // The lock only keeps two tests from changing the test origin at the same time.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_article_sold_out_at_the_start_is_a_hit_once_one_can_buy_it() {
+        let _lock = super::super::tests::ORIGIN_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let app = crate::runner::test_app();
+        let bot = app.db.create_bot("Orbi", None, "claude", None, None, true);
+        app.hold_drain(&bot.id);
+        let page = |stock: &str| {
+            let body = format!(
+                r#"<script type="application/ld+json">{{"offers":{{"price":"45","availability":"{stock}"}}}}</script>"#
+            );
+            ("200 OK", body)
+        };
+        let origin = answering_shop(vec![page("OutOfStock"), page("InStock")]);
+        super::super::set_test_origin(Some(origin.clone()));
+        let reply = add(
+            &app,
+            &bot.id,
+            &json!({"url": format!("{origin}/p"), "belowCents": 5000}),
+        )
+        .await
+        .unwrap();
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("heute 45,00 €"), "{message}");
+        assert!(message.contains("ausverkauft"), "{message}");
+        assert!(!message.contains("schon erreicht"), "{message}");
+        app.db
+            .conn()
+            .execute("UPDATE watch_state SET next_check_at = 0", [])
+            .unwrap();
+        tick(&app).await;
+        assert_eq!(app.db.watches_of(&bot.id).remove(0).hits, 1);
+        super::super::set_test_origin(None);
     }
 
     // The lock only keeps two tests from changing the test origin at the same time.
