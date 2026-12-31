@@ -22,24 +22,27 @@ let id = 940000;
 const message = (role, text) => ({ type: 'message', message: { id: ++id, botId: bot.id, role, text, error: false, attachments: [], reactions: [], createdAt: Date.now() } });
 const send = (page, event) => page.evaluate(event => window.__stream.onmessage({ data: JSON.stringify(event) }), event);
 const atEnd = page => page.locator('#chatFeed').evaluate(feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight);
-/** Sends the events in the page and notes on every frame where the message `Nachricht 299` stands. */
+/** Sends the events in the page and notes on every frame where the message `Nachricht 299` stands, `at` which time, and
+ *  whether the column `ran` an animation at all. */
 const watch = (page, events, ms = 700) => page.evaluate(async ({ events, ms, last }) => {
   const find = () => [...document.querySelectorAll('#chatColumn [data-message-id]')].find(el => el.dataset.messageId === last);
   const tops = [find().getBoundingClientRect().top], times = [];
-  const start = performance.now();
-  let next = 0;
+  const start = performance.now(), at = [start];
+  let next = 0, ran = false;
   await new Promise(done => {
     const frame = now => {
       times.push(now);
       tops.push(find().getBoundingClientRect().top);
+      at.push(now);
+      if (document.querySelector('#chatColumn').getAnimations().length) ran = true;
       const due = events[next];
-      if (due && now - start >= due.after) { window.__stream.onmessage({ data: JSON.stringify(due.event) }); tops.push(find().getBoundingClientRect().top); next += 1; }
+      if (due && now - start >= due.after) { window.__stream.onmessage({ data: JSON.stringify(due.event) }); tops.push(find().getBoundingClientRect().top); at.push(now); next += 1; }
       if (now - start < ms) requestAnimationFrame(frame); else done();
     };
     requestAnimationFrame(frame);
   });
   const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
-  return { tops, median: gaps[Math.floor(gaps.length / 2)], worst: gaps.at(-1) };
+  return { tops, at, ran, median: gaps[Math.floor(gaps.length / 2)], worst: gaps.at(-1) };
 }, { events, ms, last: String(930000 + COUNT - 1) });
 /** The message only ever moves up, a little each frame: no jump, and nothing that goes back. */
 function smooth(tops) {
@@ -56,11 +59,15 @@ test('at the end of a long chat the messages glide up, also for a long one and t
     ['quick', [{ after: 0, event: message('user', 'Eins.') }, { after: 90, event: message('user', 'Zwei.') }]],
     ['answer', [{ after: 0, event: message('bot', 'Hier ist die Antwort.') }]],
   ]) {
-    const { tops, median, worst } = await watch(page, events);
+    const { tops, at, ran, median, worst } = await watch(page, events);
     const steps = smooth(tops), travelled = tops[0] - tops.at(-1);
     console.log(name, 'travelled', Math.round(travelled), 'largest step', Math.round(-Math.min(...steps)), 'frame median', Math.round(median), 'worst', Math.round(worst));
     expect(travelled).toBeGreaterThan(20);
-    expect(-Math.min(...steps), name).toBeLessThan(travelled * 0.7); // not all at once
+    expect(ran, name).toBe(true);
+    // Not all at once. A step over frames the machine left out says nothing: the way is fastest at its start. What jumps
+    // in the message's own frame has no time between and still counts.
+    const quick = steps.filter((_, i) => at[i + 1] - at[i] <= 40);
+    expect(-Math.min(0, ...quick), name).toBeLessThan(travelled * 0.7);
     await expect.poll(() => atEnd(page)).toBeLessThan(2);
     await expect(page.locator('#chatColumn')).not.toHaveClass(/is-carried/);
     expect(await page.locator('#chatColumn').evaluate(el => getComputedStyle(el).translate)).toBe('none');

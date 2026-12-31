@@ -131,7 +131,8 @@ test('390 px: the reset sentence has room and the window bar covers no setting',
   await page.setViewportSize({ width: 390, height: 844 });
   await settings(page, 'general');
   const text = page.locator('#settingsContent [data-anchor="reset"] .st-text');
-  expect((await text.boundingBox()).width).toBeGreaterThanOrEqual(220);
+  // The page draws itself again while it loads: a box asked for in that moment is null, so ask again.
+  await expect.poll(async () => (await text.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(220);
   const bar = await page.locator('.window-bar').boundingBox();
   const scroll = await page.locator('.st-scroll').boundingBox();
   expect(scroll.y).toBeGreaterThanOrEqual(bar.y + bar.height);
@@ -140,5 +141,5 @@ test('390 px: the reset sentence has room and the window bar covers no setting',
   await settings(page, 'plugins');
   const words = page.locator('#settingsContent .pl-body .st-error > span');
   await expect(words).toBeVisible();
-  expect((await words.boundingBox()).width).toBeGreaterThanOrEqual(180);
+  await expect.poll(async () => (await words.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(180);
 });
