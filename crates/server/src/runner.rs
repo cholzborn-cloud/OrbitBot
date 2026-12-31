@@ -612,7 +612,12 @@ impl App {
         self.pc.has_speech()
             && (!self.cfg.transcribe_command.is_empty()
                 || self.speech_image.load(Ordering::Relaxed))
-            && self.db.meta("speech_disabled").as_deref() != Some("1")
+            && !self.speech_off()
+    }
+
+    /// The user removed dictation on the server (`set_speech_off` in auth.rs).
+    pub(crate) fn speech_off(&self) -> bool {
+        self.db.meta("speech_disabled").as_deref() == Some("1")
     }
 
     /// Looks for the speech image again (after installing it from the app).
@@ -679,9 +684,11 @@ impl App {
                         setup_lock_free()
                     }
                 {
-                    // The Orbis work without speech input; after an update the older one is still there.
+                    // The Orbis work without speech input; after an update the older one is still there, and
+                    // a user who removed it misses nothing.
                     let (state, error) = if progress["state"] == "ready" {
-                        let error = if self.speech_image.load(Ordering::Relaxed) {
+                        let there = self.speech_image.load(Ordering::Relaxed);
+                        let error = if there || self.speech_off() {
                             ""
                         } else {
                             "Die Spracheingabe konnte nicht installiert werden. Du kannst sie in den Einstellungen erneut installieren."

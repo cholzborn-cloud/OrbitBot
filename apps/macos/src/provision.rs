@@ -655,7 +655,7 @@ pub fn can_update(settings: &Settings, resources: &Path) -> Result<(), String> {
     let arch = check_server(&settings.target, port).map_err(update_error)?;
     bundle_path(resources.to_path_buf(), &arch)?;
     let mut command = ssh(&settings.target, port, true)?;
-    command.args(["-o", "BatchMode=yes", &in_sh(ROOM)]);
+    command.args(["-o", "BatchMode=yes", &in_sh(&room("/opt/orbitbot"))]);
     enough_room(&run(command).map_err(|error| friendly(&error))?)
 }
 
@@ -696,9 +696,16 @@ pub fn refusal(reason: &str, english: bool) -> String {
     format!("Nothing was installed, because your server cannot be updated from here. {why}")
 }
 
-/// In MB: free, all copies of earlier updates (the installer lets old ones go when it needs the room), the database.
-const ROOM: &str = "df -Pm /opt | awk 'NR==2 {print $4}'; for p in backup 'data/orbitbot.sqlite*'; do \
-    du -cm /opt/orbitbot/$p 2>/dev/null | awk 'END {print $1+0}'; done";
+/// Prints for the installation in `root`, in MB: free (on the fuller of the two disks `install-server.sh` looks at),
+/// the copies of earlier updates except the newest, which the installer keeps, and the database.
+fn room(root: &str) -> String {
+    format!(
+        "df -Pm /var/lib {root} 2>/dev/null | awk 'NR>1 && (m==\"\" || $4<m) {{m=$4}} END {{print m}}'; \
+         ls -d {root}/backup/20??-??-??_??-??-?? 2>/dev/null | sort | sed '$d' | xargs -r du -cm 2>/dev/null | \
+         awk 'END {{print $1+0}}'; \
+         du -cm {root}/data/orbitbot.sqlite* 2>/dev/null | awk 'END {{print $1+0}}'"
+    )
+}
 
 /// The rule of `install-server.sh` for an update with finished programs. An answer nobody understands stops nothing:
 /// the installer asks again.
@@ -837,6 +844,41 @@ mod tests {
         );
         // Without its end the card would show another text.
         assert!(refusal("Der Server hat unerwartet geantwortet", false).ends_with("geantwortet."));
+    }
+
+    #[test]
+    fn only_the_copies_the_installer_lets_go_count_as_room() {
+        let root = std::env::temp_dir().join(format!("orbit-room-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let keep = |folder: &str, file: &str, mb: usize| {
+            let dir = root.join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), vec![1u8; mb << 20]).unwrap();
+        };
+        // The folders themselves may take a block more.
+        let ask = || -> Vec<u64> {
+            let output = Command::new("/bin/sh")
+                .args(["-c", &in_sh(&room(&root.display().to_string()))])
+                .output()
+                .unwrap();
+            let said = String::from_utf8(output.stdout).unwrap();
+            said.lines().map(|line| line.parse().unwrap()).collect()
+        };
+        keep("data", "orbitbot.sqlite", 2);
+        keep("data", "orbitbot.sqlite-wal", 1);
+        keep("backup/2026-12-03_10-00-00", "orbitbot.sqlite", 8);
+        let [free, copies, database] = ask()[..] else {
+            panic!("three numbers")
+        };
+        assert!(free > 0);
+        assert_eq!(copies, 0, "the only copy stays");
+        assert!((3..=4).contains(&database), "{database}");
+        keep("backup/2026-12-02_10-00-00", "orbitbot.sqlite", 1);
+        keep("backup/2026-12-01_10-00-00", "orbitbot.sqlite", 4);
+        keep("backup/2026-12-04_10-00-00.part", "orbitbot.sqlite", 16);
+        let copies = ask()[1];
+        assert!((5..=6).contains(&copies), "{copies}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     use std::os::unix::fs::PermissionsExt as _;

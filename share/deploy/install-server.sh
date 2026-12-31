@@ -89,14 +89,19 @@ apt_install() {
         -o Acquire::https::Timeout=30 install -y "$@"
 }
 # The timeout does not cover the lock of the package lists. apt only warns about a list that did not load, and
-# the installation then fails for want of packages: here that is an error. After a minute it is a warning
-# again: a source of the user that is gone for good must not stop the setup.
+# the installation then fails for want of packages: here that is an error. After a minute a passing failure is a
+# warning again, a lasting one (404, no Release file) after all tries: a source of the user that is gone for good
+# must not stop the setup. Whether a package is really missing shows at the `apt_install` after it.
 apt_update() {
     local try=0 mode=any
     until apt-get -o APT::Update::Error-Mode=$mode -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
         -o Acquire::https::Timeout=30 update; do
-        (( ++try < 30 )) || return 1
-        (( try < 6 )) || mode=persistent-failure
+        if (( ++try >= 30 )); then
+            echo 'Warning: not all package lists could be loaded. The setup goes on with the ones there are.' >&2
+            return 0
+        fi
+        # apt knows only these two; with any other word it stops before it loads anything.
+        (( try < 6 )) || mode=persistent
         sleep 10
     done
 }
@@ -450,9 +455,19 @@ setup_failed() {
     report failed "$step" "$text" 0 "$error"
 }
 
+# The user removed dictation in the settings (auth.rs `note_speech_off` writes the file).
+speech_off() {
+    runuser -u "$service_user" -- test -e "$data_dir/speech-off"
+}
+
 # Builds speech input. The image in use stays when a new one has no room or fails: only a server that has none
 # goes without (false). The room of the Orbis, also their image to go back to, is not given up for an update.
+# Removed by the user it is not built, and one that an earlier update built nevertheless goes.
 speech_image() {
+    if speech_off; then
+        timeout 300 docker image rm orbitbot-speech >/dev/null 2>&1 || true
+        return 0
+    fi
     if docker image inspect orbitbot-speech >/dev/null 2>&1; then
         (( $(docker_free_mb) >= 4000 )) || return 0
         build_image orbitbot-speech "$1" "$2" "$3" || prune_cache
@@ -462,10 +477,11 @@ speech_image() {
     build_image orbitbot-speech "$1" "$2" "$3" || { prune_cache; return 1; }
 }
 
-# The Orbis can work; only speech input is missing. After an update that was cut off the older one is there.
+# The Orbis can work; only speech input is missing. After an update that was cut off the older one is there, and
+# a user who removed it misses nothing.
 speech_failed() {
     rm -f "$pending"
-    if docker image inspect orbitbot-speech >/dev/null 2>&1; then
+    if speech_off || docker image inspect orbitbot-speech >/dev/null 2>&1; then
         report 'done' 4 'Fertig' 1
         return
     fi

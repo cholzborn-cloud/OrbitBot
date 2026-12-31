@@ -20,7 +20,7 @@
 //! login there without the keychain, so its sign-in is `claude setup-token`: the server takes the token from
 //! the screen (`setup_token.rs`) and writes it to Claude Code's login file, nowhere else.
 
-use crate::db::Report;
+use crate::db::{DbResult, Report};
 use crate::programs::{Program, Programs};
 use crate::setup_token::Screen;
 use std::collections::HashMap;
@@ -1960,6 +1960,8 @@ impl App {
         sandbox.after_build(problem.is_none());
         let Some(problem) = problem else {
             sandbox.keep_reserve();
+            // A wait the installer noted before this build must not come back after it.
+            self.note_installer_wait();
             self.db
                 .set_meta(UPDATE_WAITS, "")
                 .report("forget the waiting update");
@@ -1983,6 +1985,8 @@ impl App {
     /// Remembers that the update waits for room, for the settings, and says it in words. `free` is
     /// left out when it cannot be measured: no number is better than a wrong one.
     fn postpone_update(&self, free: Option<u64>, need: u64) -> String {
+        // An earlier run of the installer that worked is over: it must not end this wait.
+        self.note_installer_wait();
         let free = free.map(|free| free / 1_000_000_000);
         let need = need.div_ceil(1_000_000_000);
         self.db
@@ -2008,20 +2012,33 @@ impl App {
     }
 
     /// `install-server.sh` found no room for the new image and only wrote it into `setup.json`.
-    /// Taken over once per run of it, so that a later build of the server still ends the wait.
+    /// Taken over once per run of it, so that a later build of the server still ends the wait. A run that worked
+    /// built the image and ends the wait, too, also when only speech input is missing (`speech_failed` there);
+    /// any other error may have kept the old image.
     fn note_installer_wait(&self) {
         const SEEN: &str = "installer_wait_seen";
         let Some(progress) = self.background_setup() else {
             return;
         };
         let at = progress["updatedAt"].to_string();
-        let waits = &progress["imageWaits"];
-        if waits.is_object() && self.db.meta(SEEN).as_deref() != Some(at.as_str()) {
-            self.db
-                .set_meta(UPDATE_WAITS, &waits.to_string())
-                .and_then(|()| self.db.set_meta(SEEN, &at))
-                .report("remember the waiting update of the installer");
+        if self.db.meta(SEEN).as_deref() == Some(at.as_str()) {
+            return;
         }
+        let waits = &progress["imageWaits"];
+        let worked = progress["state"] == "done"
+            && progress["updatedAt"].is_number()
+            && (progress["error"] == "" || progress["text"] == "Spracheingabe einrichten");
+        let waits = if waits.is_object() {
+            waits.to_string()
+        } else if worked {
+            String::new()
+        } else {
+            return;
+        };
+        self.db
+            .set_meta(UPDATE_WAITS, &waits)
+            .and_then(|()| self.db.set_meta(SEEN, &at))
+            .report("remember how the installer left the update");
     }
 
     /// OrbitBot's own copies of the programs, straight on a Mac.
@@ -2092,6 +2109,30 @@ impl App {
         }
     }
 
+    /// Remembers whether the user removed dictation on the server.
+    fn set_speech_off(&self, off: bool) -> DbResult<()> {
+        self.db
+            .set_meta("speech_disabled", if off { "1" } else { "0" })?;
+        self.note_speech_off();
+        Ok(())
+    }
+
+    /// The installer cannot read the database: the empty file `speech-off` tells it not to build the image
+    /// again with the next update. Also written at the start, for a removal by an older version.
+    pub(crate) fn note_speech_off(&self) {
+        let file = self.cfg.data_dir.join("speech-off");
+        let result = if self.speech_off() {
+            std::fs::write(&file, "")
+        } else {
+            std::fs::remove_file(&file)
+        };
+        if let Err(e) = result
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("auth", "speech-off: {e}");
+        }
+    }
+
     /// Installs speech input: builds the `orbitbot-speech` image with ffmpeg, onnx-asr and the
     /// Parakeet model, so the service needs no root rights. Poll with `login_state("speech")`.
     pub fn install_speech(self: &Arc<Self>) -> Result<Value, String> {
@@ -2119,9 +2160,7 @@ impl App {
             return Ok(json!({"id":"speech"}));
         }
         if !self.cfg.transcribe_command.is_empty() {
-            self.db
-                .set_meta("speech_disabled", "0")
-                .map_err(|e| e.to_string())?;
+            self.set_speech_off(false).map_err(|e| e.to_string())?;
             sessions.insert(
                 "speech".into(),
                 Session {
@@ -2150,9 +2189,7 @@ impl App {
                 }
                 app.refresh_speech();
                 if app.speech_image.load(std::sync::atomic::Ordering::Relaxed) {
-                    app.db
-                        .set_meta("speech_disabled", "0")
-                        .report("enable speech input");
+                    app.set_speech_off(false).report("enable speech input");
                 }
                 (!ok).then(|| INSTALL_FAILED.into())
             },
@@ -2184,8 +2221,7 @@ impl App {
                 self.refresh_speech();
             }
         }
-        self.db
-            .set_meta("speech_disabled", "1")
+        self.set_speech_off(true)
             .map_err(|error| error.to_string())?;
         self.send(json!({"type":"resync"}));
         Ok(json!({"speech":false}))
@@ -2356,6 +2392,12 @@ mod tests {
             "{calls}"
         );
 
+        // The installer noted a wait, too, and nobody looked before the server built the image.
+        std::fs::write(
+            dir.join("setup.json"),
+            r#"{"state":"done","updatedAt":7,"error":"x","imageWaits":{"freeGb":5,"needGb":6}}"#,
+        )
+        .unwrap();
         assert_eq!(app.finish_sandbox_image(true), None);
         assert_eq!(app.update_waits(), None);
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
@@ -2375,6 +2417,73 @@ mod tests {
         // The server built the image later: the old note does not come back.
         app.db.set_meta(UPDATE_WAITS, "").unwrap();
         assert_eq!(app.update_waits(), None);
+    }
+
+    #[test]
+    fn an_installer_that_worked_ends_the_wait_and_one_that_failed_does_not() {
+        let app = crate::runner::test_app();
+        let file = app.cfg.data_dir.join("setup.json");
+        let waits = json!({"freeGb":5,"needGb":6});
+        std::fs::write(
+            &file,
+            r#"{"state":"done","updatedAt":7,"error":"x","imageWaits":{"freeGb":5,"needGb":6}}"#,
+        )
+        .unwrap();
+        assert_eq!(app.update_waits(), Some(waits.clone()));
+        for state in [
+            r#"{"state":"failed","updatedAt":8,"error":""}"#,
+            r#"{"state":"done","updatedAt":8,"text":"Fertig","error":"Das hat nicht geklappt."}"#,
+        ] {
+            std::fs::write(&file, state).unwrap();
+            assert_eq!(app.update_waits(), Some(waits.clone()), "{state}");
+        }
+        for state in [
+            r#"{"state":"done","updatedAt":9,"text":"Fertig","error":""}"#,
+            r#"{"state":"done","updatedAt":10,"text":"Spracheingabe einrichten","error":"x"}"#,
+        ] {
+            app.db.set_meta(UPDATE_WAITS, &waits.to_string()).unwrap();
+            std::fs::write(&file, state).unwrap();
+            assert_eq!(app.update_waits(), None, "{state}");
+        }
+    }
+
+    #[test]
+    fn a_wait_of_the_server_outlives_an_older_run_of_the_installer() {
+        let app = crate::runner::test_app();
+        let file = app.cfg.data_dir.join("setup.json");
+        std::fs::write(&file, r#"{"state":"done","updatedAt":8,"error":""}"#).unwrap();
+        app.postpone_update(Some(5_000_000_000), 6_000_000_000);
+        for _ in 0..2 {
+            assert_eq!(app.update_waits(), Some(json!({"freeGb":5,"needGb":6})));
+        }
+    }
+
+    #[test]
+    fn dictation_the_user_removed_leaves_a_note_for_the_installer() {
+        let app = crate::runner::test_app();
+        let note = app.cfg.data_dir.join("speech-off");
+        for off in [true, true, false, false] {
+            app.set_speech_off(off).unwrap();
+            assert_eq!(note.exists(), off);
+        }
+        // Removed with an older version, which wrote no file: the start does.
+        app.db.set_meta("speech_disabled", "1").unwrap();
+        app.note_speech_off();
+        assert!(note.exists());
+    }
+
+    #[test]
+    fn a_setup_that_was_cut_off_does_not_miss_dictation_the_user_removed() {
+        let app = crate::runner::test_app();
+        std::fs::write(
+            app.cfg.data_dir.join("setup.json"),
+            r#"{"state":"ready","updatedAt":1,"error":"","unit":false}"#,
+        )
+        .unwrap();
+        let error = || app.background_setup().unwrap()["error"].clone();
+        assert_ne!(error(), "");
+        app.set_speech_off(true).unwrap();
+        assert_eq!(error(), "");
     }
 
     #[test]
