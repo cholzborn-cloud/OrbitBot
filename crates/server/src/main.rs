@@ -5644,6 +5644,64 @@ fn lasting_change(app: &App, me: &str, pattern: &str, id: &str, v: &Value) -> Op
     Some(json!({ "kind": "line", "icon": icon, "title": title, "text": text }))
 }
 
+/// Orders go with their Orbi, also while the money may still move. The dialog of the app warns about
+/// that (`botDeleteText`); when an Orbi deletes another one, this line in its chat does. Made before
+/// the deletion: afterwards nobody knows them. A payment that is only approved ends without an order.
+fn open_orders_line(app: &App, id: &str) -> Option<Value> {
+    let name = app.db.bot(id)?.name;
+    let mut count = 0;
+    let mut shops: Vec<String> = Vec::new();
+    for order in app.db.orders_in(&["paying", "waiting_3ds", "unknown"]) {
+        if order.bot_id != id {
+            continue;
+        }
+        count += 1;
+        let shop = if order.shop_name.trim().is_empty() {
+            order.shop_origin
+        } else {
+            order.shop_name
+        };
+        if !shops.contains(&shop) {
+            shops.push(shop);
+        }
+    }
+    let shops = shops.join(", ");
+    let (title, text) = match count {
+        0 => return None,
+        1 => (
+            app.tr(
+                "Bestellung noch offen oder unklar",
+                "Order still open or unclear",
+            ),
+            app.tr(
+                &format!(
+                    "Die Bestellung bei {shops} ist mit {name} verschwunden, auch wenn das Geld abgeht. Prüf Bank oder Bestellmail."
+                ),
+                &format!(
+                    "The order at {shops} disappeared with {name}, even if the money is taken. Check your bank or the order mail."
+                ),
+            )
+            .to_string(),
+        ),
+        _ => (
+            app.tr(
+                "Bestellungen noch offen oder unklar",
+                "Orders still open or unclear",
+            ),
+            app.tr(
+                &format!(
+                    "{count} Bestellungen ({shops}) sind mit {name} verschwunden, auch wenn das Geld abgeht. Prüf Bank oder Bestellmails."
+                ),
+                &format!(
+                    "{count} orders ({shops}) disappeared with {name}, even if the money is taken. Check your bank or the order mails."
+                ),
+            )
+            .to_string(),
+        ),
+    };
+    Some(json!({ "kind": "line", "icon": "alert", "title": title, "text": text }))
+}
+
 async fn orbi_delete_bot(
     State(app): State<AppState>,
     Extension(Caller(me)): Extension<Caller>,
@@ -5665,7 +5723,15 @@ async fn orbi_delete_bot(
     if let Err(refused) = orbi_removable(&app, &me, &id, &v) {
         return refused.into_response();
     }
-    remove_bot(app, id).await.into_response()
+    let line = open_orders_line(&app, &id);
+    let removed = remove_bot(app.clone(), id).await;
+    if removed.is_ok()
+        && let Some(line) = line
+    {
+        app.add_card(&me, line)
+            .report("say which orders went with an Orbi");
+    }
+    removed.into_response()
 }
 
 /// Whether this Orbi may delete that one at all, before and after the card.
@@ -7817,13 +7883,16 @@ async fn orbi_app(
         },
         _ => body,
     };
-    let line = matches!(method.as_str(), "POST" | "PATCH")
-        .then(|| serde_json::from_slice::<Value>(&body).ok())
-        .flatten()
-        .and_then(|v| {
-            let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
-            lasting_change(&app, &me, pattern, id, &v)
-        });
+    let line = {
+        let id = path.trim_matches('/').split('/').nth(1).unwrap_or_default();
+        match method.as_str() {
+            "POST" | "PATCH" => serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| lasting_change(&app, &me, pattern, id, &v)),
+            "DELETE" if pattern == "/bots/{id}" && id != me => open_orders_line(&app, id),
+            _ => None,
+        }
+    };
     parts.uri = uri;
     parts.headers.remove(header::AUTHORIZATION);
     // The path parameters of this route (`path`) must not pile up with those of the user route:

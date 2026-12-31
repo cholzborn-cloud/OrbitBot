@@ -331,6 +331,66 @@ fn removing_an_orbi_asks_like_the_app_bridge() {
     assert!(out[0].starts_with("0|") && !exists(&server), "{out:?}");
 }
 
+/// The orders of a deleted Orbi go with it. When the money may still move, a line in the chat of the
+/// Orbi that deleted it says so, as the dialog of the app does.
+#[test]
+fn removing_an_orbi_with_an_open_order_leaves_a_warning() {
+    let (server, a) = server();
+    set_mode(&server, &a, "all");
+    let db = rusqlite::Connection::open(server.root.join("data/orbitbot.sqlite")).unwrap();
+    let orbi = |name: &str, shop: Option<&str>| {
+        let bot = id(&server.create_bot(name));
+        server.wait_idle(&bot);
+        if let Some(shop) = shop {
+            db.execute(
+                "INSERT INTO orders (id, bot_id, idem_key, shop_origin, shop_name, checkout_url,
+                 items, items_hash, total_cents, status, created_at)
+                 VALUES (?1, ?2, ?1, 'https://shop.example', ?3, 'https://shop.example/c',
+                 '[]', 'h', 1200, 'unknown', 1)",
+                rusqlite::params![format!("o-{name}"), bot, shop],
+            )
+            .unwrap();
+        }
+        bot
+    };
+    let bea = orbi("Bea", Some("Blumenladen"));
+    let cleo = orbi("Cleo", Some("Teeladen"));
+    let dora = orbi("Dora", None);
+    let remove = |bot: &str| {
+        let version = server.bot(bot)["version"].as_i64().unwrap();
+        format!("botctl orbi remove {bot} --version {version}")
+    };
+    let calls = [
+        remove(&bea),
+        format!("botctl app DELETE /bots/{cleo}"),
+        remove(&dora),
+    ];
+    script(&server, &a, "gone", &calls);
+    let out = lines(&server, &a, "gone", 3);
+    assert!(out.iter().all(|line| line.starts_with("0|")), "{out:?}");
+    let left: Vec<String> = server.bots().iter().map(id).collect();
+    for gone in [&bea, &cleo, &dora] {
+        assert!(!left.contains(gone), "{left:?}");
+    }
+    server.wait_idle(&a);
+
+    let warnings: Vec<String> = server
+        .messages(&a)
+        .iter()
+        .filter(|m| m["card"]["title"] == "Bestellung noch offen oder unklar")
+        .map(|m| m["card"]["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].contains("Blumenladen") && warnings[0].contains("Bea"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1].contains("Teeladen") && warnings[1].contains("Cleo"),
+        "{warnings:?}"
+    );
+}
+
 /// A card nobody answered yet: the command fails, so what hangs on it with `&&` never runs
 /// ("Erledigt, ist weg" while the card was still open and the Orbi still there).
 #[test]

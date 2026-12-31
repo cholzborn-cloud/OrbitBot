@@ -1089,10 +1089,15 @@ impl App {
         else {
             return;
         };
-        // Before the run: a failing one is tried again tomorrow, not every ten minutes.
-        self.db
+        // Before the run: a failing one is tried again tomorrow, not every ten minutes. When the
+        // time cannot be kept (a full disk), no model is asked: every look would ask it again.
+        let kept = self
+            .db
             .set_meta(&run_key(&owner), &crate::db::now().to_string())
             .report("keep the time of the memory upkeep");
+        if kept.is_none() {
+            return;
+        }
         let prompt = {
             let mask = |text: &str| self.vault.mask(text);
             let plan = self.care_plan(&owner, &old);

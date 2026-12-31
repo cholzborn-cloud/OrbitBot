@@ -224,6 +224,22 @@ impl App {
         }
     }
 
+    /// After an Orbi was deleted: a plan of this group whose owner is gone ends, unless a member
+    /// still works there and may end it. It would keep the group from being cleared for hours.
+    pub(crate) fn stop_orphaned_plan(&self, group: &str) {
+        let _one_at_a_time = self.lock_group_rounds();
+        let chat = ChatRef::Group(group.to_owned());
+        let orphaned = self.current_mission(&chat).is_some_and(|m| {
+            self.db.bot(&m.mission.owner).is_none()
+                && !self.group_busy(group)
+                && !self.db.group_turn_open(group)
+                && self.open_linked(m.mission.id, None, 0) == 0
+        });
+        if orphaned {
+            self.stop_plan(&chat);
+        }
+    }
+
     /// Drops the task note that `mirror_note` wrote for this mission (direct chats with a plan);
     /// a note of a chat without a plan is the Orbi's own and stays.
     fn clear_mirrored_note(&self, m: &MissionWithSteps, what: &str) {
@@ -2595,5 +2611,59 @@ mod tests {
         assert!(app.delete_bot(&bea.id).unwrap());
         let status = app.db.mission(id).unwrap().mission.status;
         assert_eq!(status, MissionStatus::Cancelled);
+    }
+
+    /// Its plan in a group, too: no member would end it, and the group could not be cleared.
+    #[test]
+    fn deleting_an_orbi_ends_its_open_plan_in_a_group() {
+        let team = |app: &App, members: &[&Bot]| {
+            let ids: Vec<String> = members.iter().map(|b| b.id.clone()).collect();
+            app.db.save_group(None, Some("Team"), Some(&ids)).unwrap()
+        };
+        let plan_in = |app: &App, bot: &Bot, group: &str| {
+            run_with(app, &bot.id, |r| {
+                r.turn = 90;
+                r.group = Some(group.to_string());
+            });
+            let made = app
+                .plan_mission(&bot.id, plan("Umzug", &["Kisten", "Wagen"]))
+                .unwrap();
+            app.state().get_mut(&bot.id).unwrap().run = None;
+            assert_eq!(made.mission.chat, ChatRef::Group(group.to_string()));
+            made.mission.id
+        };
+        let status = |app: &App, id| app.db.mission(id).unwrap().mission.status;
+
+        for alone in [false, true] {
+            let (app, ava, bea) = setup();
+            let group = match alone {
+                false => team(&app, &[&ava, &bea]),
+                true => team(&app, &[&bea]),
+            };
+            let id = plan_in(&app, &bea, &group);
+            assert!(app.delete_bot(&bea.id).unwrap());
+            assert_eq!(status(&app, id), MissionStatus::Cancelled, "alone: {alone}");
+            assert!(app.current_mission(&ChatRef::Group(group)).is_none());
+        }
+
+        // The plan of a member that stays goes on.
+        let (app, ava, bea) = setup();
+        let group = team(&app, &[&ava, &bea]);
+        let id = plan_in(&app, &ava, &group);
+        assert!(app.delete_bot(&bea.id).unwrap());
+        assert_eq!(status(&app, id), MissionStatus::Running);
+
+        // While another member works, it can end the plan itself. With the last one the plan goes.
+        let (app, ava, bea) = setup();
+        let group = team(&app, &[&ava, &bea]);
+        let id = plan_in(&app, &bea, &group);
+        let card = json!({ "groupId": group });
+        app.db
+            .add_message(&ava.id, "group", "", Some(&card), false, Some("queued"))
+            .unwrap();
+        assert!(app.delete_bot(&bea.id).unwrap());
+        assert_eq!(status(&app, id), MissionStatus::Running);
+        assert!(app.delete_bot(&ava.id).unwrap());
+        assert_eq!(status(&app, id), MissionStatus::Cancelled);
     }
 }

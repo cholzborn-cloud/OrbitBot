@@ -3950,6 +3950,17 @@ impl Db {
             .collect()
     }
 
+    /// `attachments` for whoever deletes what is not listed: a row that cannot be read is an error,
+    /// never a file that is missing from the list.
+    pub fn attachments_read(&self, bot_id: &str) -> DbResult<Vec<Attachment>> {
+        let c = self.c();
+        let mut statement = c.prepare("SELECT * FROM attachments WHERE bot_id = ?")?;
+        let files = statement
+            .query_map([bot_id], attachment_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(files)
+    }
+
     /// Every file a message of this group shows, the user's and the members', newest first. A file
     /// shown twice is there once, a deleted one no longer.
     pub fn group_attachments(&self, group_id: &str) -> Vec<Attachment> {
