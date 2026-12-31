@@ -57,3 +57,42 @@ test('group: long name stays on screen, a short reply keeps its quote readable, 
     for (const bot of bots) await request.delete(`/api/bots/${bot.id}`);
   }
 });
+
+test('the picture above a group chat follows its members: a new colour, and an Orbi that was deleted', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true, language: 'de' } });
+  const bots = [];
+  for (const name of ['Kopfa', 'Kopfb', 'Kopfc']) bots.push(await (await request.post('/api/bots', { data: { name, harness: 'claude', figure: 'rundi', color: '#33aa66' } })).json());
+  const group = await (await request.post('/api/groups', { data: { name: 'Kopfbild', members: bots.map(bot => bot.id) } })).json();
+  try {
+    await page.goto(`/#group=${group.id}`);
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    const figure = bot => page.locator(`#pill .orbi[data-chat="${bot.id}"]`);
+    await expect(page.locator('#pill .orbi')).toHaveCount(3);
+    const before = await figure(bots[0]).getAttribute('data-color');
+    await request.patch(`/api/bots/${bots[0].id}`, { data: { color: '#e74897' } });
+    await expect(figure(bots[0])).not.toHaveAttribute('data-color', before);
+    await request.delete(`/api/bots/${bots[2].id}`);
+    await expect(page.locator('#pill .orbi')).toHaveCount(2);
+  } finally {
+    await request.delete(`/api/groups/${group.id}`);
+    for (const bot of bots) await request.delete(`/api/bots/${bot.id}`);
+  }
+});
+
+test('handing over the coordinator reads as a sentence, whatever stands in the job of the one before', async ({ page, request }) => {
+  await request.put('/api/settings', { data: { setupDone: true, language: 'de' } });
+  const main = (await (await request.get('/api/bots')).json()).find(bot => bot.primary);
+  await request.patch(`/api/bots/${main.id}`, { data: { job: 'Hilft mir bei Mails und Terminen' } }); // the example of the job field itself
+  try {
+    await page.goto('/');
+    await expect(page.locator('#connection')).toHaveText(/Live/);
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor')));
+    await page.locator('#orbiName').fill('Kopfneu');
+    await page.locator('#orbiPrimary').focus();
+    await page.keyboard.press('Space');
+    await page.locator('#orbiSave').click();
+    await expect(page.getByRole('alertdialog')).toContainText(`${main.name} bleibt in deinem Team und kann jederzeit wieder Koordinator werden.`);
+  } finally {
+    await request.patch(`/api/bots/${main.id}`, { data: { job: main.job || '' } });
+  }
+});

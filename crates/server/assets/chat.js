@@ -871,7 +871,7 @@ function renderHeader() {
   $('#chatMore').hidden = false;
   $('#chatGroupHint').hidden = !(cur.type === 'group' && liveMembers(cur.chat).length < 2);
   if (!$('#chatGroupHint').hidden) $('#chatGroupHint span').textContent = emptyGroup(cur) ? addMemberText : t('In dieser Gruppe ist nur noch ein Orbi. Füge einen hinzu oder lösche die Gruppe.', 'Only one Orbi is left in this group. Add another or delete the group.');
-  const look = cur.type === 'bot' ? JSON.stringify(lookOf(cur.chat)) : cur.chat.members.join();
+  const look = cur.type === 'bot' ? JSON.stringify(lookOf(cur.chat)) : cur.chat.members.map(id => { const bot = botById(id); return bot ? JSON.stringify(lookOf(bot)) : ''; }).join(); // a member that is gone or looks different is drawn anew
   if ($('#chatAvatarNew').dataset.look !== `${cur.key}|${look}`) {
     $('#chatAvatarNew').dataset.look = `${cur.key}|${look}`;
     $('#chatAvatarNew').innerHTML = avatar(cur.chat, cur.type, 28);

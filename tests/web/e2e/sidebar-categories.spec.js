@@ -147,10 +147,39 @@ test('a refused new category leaves nothing behind, and its Orbi stays where it 
   await item(page, 'Neue Kategorie …').click();
   await page.getByRole('dialog', { name: 'Neue Kategorie' }).getByRole('textbox').fill('Privat');
   await page.getByRole('button', { name: 'Anlegen' }).click();
-  await expect(page.locator('#toast')).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Neue Kategorie' }).getByRole('alert')).not.toBeEmpty();
   await expect(page.locator('#sbList button.sb-cat')).toHaveCount(0);
   await expect(row(page, 'Taro')).toBeVisible();
   expect(await stored(page)).toEqual([]);
+});
+
+test('without a connection the typed name of a category stays, and the next try saves it once', async ({ page }) => {
+  await start(page, two());
+  let tries = 0;
+  await onSave(page, route => tries++ ? route.continue() : route.abort());
+  await rowMenu(page, 'Taro');
+  await item(page, 'Neue Kategorie …').click();
+  const dialog = page.getByRole('dialog', { name: 'Neue Kategorie' });
+  await dialog.getByRole('textbox').fill('Privat');
+  await dialog.getByRole('button', { name: 'Anlegen' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Verbindung');
+  await expect(dialog.getByRole('textbox')).toHaveValue('Privat');
+  await dialog.getByRole('button', { name: 'Anlegen' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await names(page)).toEqual(['Arbeit', 'Schule', 'Privat']);
+});
+
+test('renaming a category that another window deleted says so', async ({ page }) => {
+  await start(page, two());
+  await header(page, 'Schule').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Umbenennen' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Kategorie umbenennen' });
+  await dialog.getByRole('textbox').fill('Uni');
+  await page.request.put('/api/settings', { data: { orbiCategories: two().slice(0, 1) } });
+  await expect(header(page, 'Schule')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Speichern' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('gibt es nicht mehr');
+  expect(await names(page)).toEqual(['Arbeit']);
 });
 
 test('a heading keeps the keyboard focus while it moves up and down', async ({ page }) => {

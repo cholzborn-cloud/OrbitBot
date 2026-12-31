@@ -1,8 +1,8 @@
 // Old Orbit sidebar (seitenleiste.tsx): pinned Orbi tiles, chat list with live dots and FLIP
 // reorder, "Neu" menu, plugins and profile. Full width or mini (88 px).
-import { api, botById, changeSidebar, hasNative, nav, onServerEvent, saveSettings, selectChat, stateIsLoaded, store, toast } from './core/app.js';
+import { api, botById, changeSidebar, hasNative, nav, onServerEvent, saveSettings, selectChat, showFailure, stateIsLoaded, store, toast } from './core/app.js';
 import { isArchivedIn, useNewestMessage, withArchive } from './core/archive.js';
-import { $, closePops, confirmDialog, esc, measure, modal, flyTo, ghost, avatar, reducedMotion, ms, curve } from './core/ui.js';
+import { $, closePops, confirmDialog, esc, germanError, measure, modal, setBusy, flyTo, ghost, avatar, reducedMotion, ms, curve } from './core/ui.js';
 import { svg } from './core/icons.js';
 import { serverText, t } from './core/i18n.js';
 import { plainPreview } from './core/markdown.js';
@@ -154,23 +154,25 @@ function nameCategory(category = null, botId = null) {
   const title = category ? t('Kategorie umbenennen', 'Rename category') : t('Neue Kategorie', 'New category');
   modal({
     title, form: true,
-    body: `<label class="fld"><span>${esc(t('Name', 'Name'))}</span><input class="field" name="name" maxlength="60" required autocomplete="off" autofocus value="${esc(category?.name || '')}"></label>`,
+    body: `<label class="fld"><span>${esc(t('Name', 'Name'))}</span><input class="field" name="name" maxlength="60" required autocomplete="off" autofocus value="${esc(category?.name || '')}"></label>
+      <p class="dialog-error" role="alert"></p>`,
     foot: `<button type="button" class="btn quiet" data-close>${esc(t('Abbrechen', 'Cancel'))}</button><button type="submit" class="btn primary">${esc(category ? t('Speichern', 'Save') : t('Anlegen', 'Create'))}</button>`,
     onOpen: (layer, ctl) => {
-      layer.addEventListener('submit', event => {
+      const made = { id: newId(), collapsed: false, botIds: [] }, join = botId && assignment(botId, made.id);
+      layer.addEventListener('submit', async event => {
         event.preventDefault();
-        const name = layer.querySelector('[name="name"]').value.trim();
-        if (!name) return;
-        ctl.close(true);
-        if (category) editCategories(list => list.map(item => item.id === category.id ? { ...item, name } : item));
-        else {
-          // The new category and its Orbi are one change: refused, nothing is left behind.
-          const made = { id: newId(), name, collapsed: false, botIds: [] }, join = botId && assignment(botId, made.id);
-          changeSidebar(state => {
-            const next = { ...state, categories: [...state.categories.filter(item => item.id !== made.id), made] };
-            return join ? join(next) : next;
-          });
-        }
+        const name = layer.querySelector('[name="name"]').value.trim(), line = layer.querySelector('.dialog-error'), button = layer.querySelector('[type="submit"]');
+        if (!name || button.disabled) return;
+        line.textContent = '';
+        if (category && !categories().some(item => item.id === category.id)) { showFailure(line, t('Diese Kategorie gibt es nicht mehr. Sie wurde inzwischen gelöscht.', 'This category no longer exists. It was deleted in the meantime.')); return; }
+        setBusy(button);
+        // The new category and its Orbi are one change: refused, nothing is left behind.
+        const failed = await changeSidebar(category ? state => ({ ...state, categories: state.categories.map(item => item.id === category.id ? { ...item, name } : item) }) : state => {
+          const next = { ...state, categories: [...state.categories.filter(item => item.id !== made.id), { ...made, name }] };
+          return join ? join(next) : next;
+        }, true);
+        // Not saved: the window stays with the name in it, like the ones for an Orbi and a group.
+        if (failed) { setBusy(button, false); showFailure(line, germanError(failed)); } else ctl.close(true);
       });
     },
   });
