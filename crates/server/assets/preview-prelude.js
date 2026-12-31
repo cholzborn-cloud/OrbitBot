@@ -83,7 +83,7 @@
     if (!link || event.defaultPrevented || link.hasAttribute('download')) return;
     const href = String(link.href.baseVal ?? link.href);
     if (/^javascript:/i.test(href)) return;
-    try { if (new URL(href, document.baseURI).href.split('#')[0] === location.href.split('#')[0]) return; } catch {} // no address at all leads elsewhere too
+    try { if (new URL(href, document.baseURI).href.split('#')[0] === document.baseURI.split('#')[0]) return; } catch {} // no address at all leads elsewhere too
     event.preventDefault();
     port1.postMessage('missing');
   };
