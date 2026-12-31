@@ -18,7 +18,7 @@
 //! | `POST /mac/ui` | passes a GUI tool call to the bundled Cua Driver |
 //! | `POST /screen` | pixel fallbacks: `shot` (optional `display`), `displays`, `click`, `type`, `key` |
 
-use crate::folder::Folder;
+use crate::folder::{Folder, settle};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -1444,10 +1444,18 @@ fn store(
         std::process::id(),
         PARTS.fetch_add(1, Ordering::Relaxed)
     ));
+    // A replaced file keeps its rights: a script still starts, a private file stays private.
+    let old = if overwrite {
+        let there = folder.read(name).and_then(|file| file.metadata());
+        there.ok().map(|meta| meta.permissions().mode() & 0o777)
+    } else {
+        None
+    };
     let result = (|| -> Result<(), Failure> {
-        // The usual rights of a new file, like a program the user starts.
+        // The usual rights of a new file, like a program the user starts. What replaces a file is
+        // closed to others until it has the rights of the old one.
         let mut file = folder
-            .create_new(&part, 0o666)
+            .create_new(&part, if old.is_some() { 0o600 } else { 0o666 })
             .map_err(|error| error.to_string())?;
         let first = head.rest.len().min(head.content_length);
         file.write_all(&head.rest[..first])
@@ -1458,7 +1466,11 @@ fn store(
         if copied != remaining {
             return Err("The upload ended early".into());
         }
-        file.sync_all().map_err(|error| error.to_string())?;
+        if let Some(mode) = old {
+            // A drive without rights must not stop the write.
+            let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+        }
+        settle(&file).map_err(|error| error.to_string())?;
         // Like the other requests: a pause that came while the body arrived stops the write
         // before the file gets its name.
         if paused() {
@@ -1496,8 +1508,9 @@ fn open_folder(folder: &Path) -> Result<Folder, Failure> {
 }
 
 /// Gives `part` its final name without ever replacing a file. A hard link does that in one
-/// step; exFAT, FAT and many SMB shares can't link, so there the file is created
-/// exclusively and copied instead.
+/// step; exFAT, FAT and many SMB shares can't link, so there an empty file takes the name
+/// exclusively and `part` is renamed over it. No second copy: it would need the room and the time
+/// of a large file once more, and leave half a file when it is cut off.
 fn link_new(
     folder: &Folder,
     part: &OsStr,
@@ -1519,11 +1532,8 @@ fn link_new(
                 .raw_os_error()
                 .is_some_and(|code| NO_LINKS.contains(&code)) =>
         {
-            let mut target = folder.create_new(name, 0o666)?;
-            let result = folder
-                .read(part)
-                .and_then(|mut part| std::io::copy(&mut part, &mut target))
-                .and_then(|_| target.sync_all());
+            drop(folder.create_new(name, 0o666)?);
+            let result = folder.rename(part, name);
             if result.is_err() {
                 let _ = folder.remove(name);
             }
@@ -1723,7 +1733,7 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn a_volume_without_hard_links_gets_a_copy_but_never_replaces_a_file() {
+    fn a_volume_without_hard_links_gets_the_file_itself_but_never_replaces_one() {
         let dir = temp_dir("link");
         let folder = Folder::open(&dir).unwrap();
         let (part, name) = (OsStr::new("a.part"), OsStr::new("a.txt"));
@@ -1732,17 +1742,28 @@ mod tests {
         let no_links = |_: &Folder, _: &OsStr, _: &OsStr| {
             Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
         };
+        let before = fs::metadata(dir.join(part)).unwrap().ino();
         link_new(&folder, part, name, no_links).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
+        // Renamed, not copied: a large file needs its room only once.
+        assert_eq!(fs::metadata(&target).unwrap().ino(), before);
+        assert!(!dir.join(part).exists());
         fs::write(dir.join(part), "other").unwrap();
         let error = link_new(&folder, part, name, no_links).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&target).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(dir.join(part)).unwrap(), "other");
+        // Another request was faster and took the part: no empty file keeps the name.
+        fs::remove_file(dir.join(part)).unwrap();
+        let second = OsStr::new("a 2.txt");
+        let error = link_new(&folder, part, second, no_links).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert!(!dir.join(second).exists());
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn enotsup_from_link_also_gets_the_copy() {
+    fn enotsup_from_link_also_gets_the_name() {
         // Review rust F7: macOS reports ENOTSUP (45) / EOPNOTSUPP (102), Linux 95.
         let dir = temp_dir("enotsup");
         let folder = Folder::open(&dir).unwrap();
@@ -2216,6 +2237,40 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 2, "{names:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_its_rights() {
+        let dir = temp_dir("rights");
+        let mode = |name: &str| fs::metadata(dir.join(name)).unwrap().permissions().mode() & 0o777;
+        let write = |name: &str, overwrite: bool| {
+            store(
+                &mut &b""[..],
+                &head(b"new"),
+                &dir.join(name),
+                overwrite,
+                Keep::default(),
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"new");
+        };
+        for (name, rights) in [("start.sh", 0o755), (".env", 0o600)] {
+            fs::write(dir.join(name), "old").unwrap();
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(rights)).unwrap();
+            write(name, true);
+            assert_eq!(mode(name), rights, "{name}");
+        }
+        // A new file gets the usual rights, with the flag or without it.
+        fs::write(dir.join("usual"), "x").unwrap();
+        write("a.txt", false);
+        write("b.txt", true);
+        assert_eq!(
+            (mode("a.txt"), mode("b.txt")),
+            (mode("usual"), mode("usual"))
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 5, "no part left");
         fs::remove_dir_all(dir).unwrap();
     }
 

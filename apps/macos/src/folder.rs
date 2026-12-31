@@ -24,6 +24,8 @@ const O_CLOEXEC: i32 = 0x100_0000;
 const O_SEARCH: i32 = 0x4000_0000 | O_DIRECTORY;
 const AT_REMOVEDIR: i32 = 0x80;
 const ELOOP: i32 = 62;
+/// ENOTTY, ENOTSUP and EOPNOTSUPP: what a drive answers that does not offer a request.
+const NOT_OFFERED: [i32; 3] = [25, 45, 102];
 
 unsafe extern "C" {
     fn openat(folder: i32, name: *const c_char, flags: i32, ...) -> i32;
@@ -31,6 +33,7 @@ unsafe extern "C" {
     fn unlinkat(folder: i32, name: *const c_char, flags: i32) -> i32;
     fn renameat(from: i32, name: *const c_char, to: i32, new: *const c_char) -> i32;
     fn linkat(from: i32, name: *const c_char, to: i32, new: *const c_char, flags: i32) -> i32;
+    fn fsync(file: i32) -> i32;
     fn fclonefileat(file: i32, to: i32, name: *const c_char, flags: u32) -> i32;
     fn fsetxattr(
         file: i32,
@@ -210,7 +213,38 @@ impl Folder {
             return Err(Error::last_os_error());
         }
         // SAFETY: a new descriptor that nobody else has.
-        unsafe { File::from_raw_fd(folder) }.sync_all()
+        let folder = unsafe { File::from_raw_fd(folder) };
+        match settle(&folder) {
+            // The file has its name and what it holds is safe; the drive offers no more for a folder.
+            Err(error) if not_offered(&error) => Ok(()),
+            other => other,
+        }
+    }
+}
+
+fn not_offered(error: &Error) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|code| NOT_OFFERED.contains(&code))
+}
+
+/// What `file` holds reaches the disk. `sync_all` only knows Apple's full sync, which many network
+/// drives do not offer; there the usual `fsync` has to do.
+pub fn settle(file: &File) -> Result<()> {
+    settle_with(
+        || file.sync_all(),
+        // SAFETY: an open descriptor.
+        || done(unsafe { fsync(file.as_raw_fd()) }),
+    )
+}
+
+fn settle_with(
+    full: impl FnOnce() -> Result<()>,
+    simple: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match full() {
+        Err(error) if not_offered(&error) => simple(),
+        other => other,
     }
 }
 
@@ -304,6 +338,25 @@ mod tests {
         assert_eq!(names("outside"), ["sub"]);
         assert!(dir.join("outside/sub/deep/keep").exists());
         assert_eq!(fs::read_to_string(dir.join("old/copy")).unwrap(), "text");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_drive_without_the_full_sync_gets_the_usual_one() {
+        let fails = |code: i32| move || Err(Error::from_raw_os_error(code));
+        for code in [25, 45, 102] {
+            settle_with(fails(code), || Ok(())).unwrap();
+            let error = settle_with(fails(code), fails(5)).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(5));
+        }
+        // EIO and ENOSPC: the file is not safe, and a second try must not hide that.
+        for code in [5, 28] {
+            let error = settle_with(fails(code), || panic!("asked again")).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+        let dir = temp("settle");
+        fs::write(dir.join("d/a"), "text").unwrap();
+        settle(&File::open(dir.join("d/a")).unwrap()).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
 
