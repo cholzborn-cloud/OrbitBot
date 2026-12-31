@@ -900,8 +900,8 @@ function initRoutines() {
     if (value.type === 'routinesChanged' || (value.type === 'status' && !value.working) || (value.type === 'message' && value.message?.role === 'routine') || (value.type === 'groupMessage' && value.message?.routine)
       || (value.type === 'group' && overview.routines.some(item => item.groupId === value.group?.id))
       || (value.type === 'groupDeleted' && overview.routines.some(item => item.groupId === value.groupId))
-      || (value.type === 'botDeleted' && overview.routines.some(item => item.botId === value.botId))) refreshOverview();
-    else if (value.type === 'bot') renderOverview(); // a new name or look; drawn only when something changed
+      || value.type === 'botDeleted') refreshOverview(); // also takes its name out of "Nicht geladen"
+    else if (value.type === 'bot' && overview.root.drawnHtml) renderOverview(); // a new name or look; before the first list the loading line stays
   });
   window.addEventListener('orbit:resync', () => { polled.clear(); refreshOverview(); }); // the stream was down: the list may be stale
   window.addEventListener('orbit:all-routines', event => { event.preventDefault(); openOverview(event.detail?.routineId); });

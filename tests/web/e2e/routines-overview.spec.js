@@ -78,6 +78,28 @@ test('the open overview follows a renamed Orbi, a deleted group and a deleted Or
   }
 });
 
+test('a change of an Orbi while the list still loads does not say "no routines"', async ({ page, request }) => {
+  const [first] = await (await request.get('/api/bots')).json();
+  const other = await (await request.post('/api/bots', { data: { name: 'Ladea', harness: 'claude' } })).json();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    await expect(page.locator('.sb-row', { hasText: 'Ladea' })).toBeVisible();
+    await page.route(`**/api/bots/${first.id}/routines`, async route => { await held; await route.fallback(); });
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('orbit:all-routines', { detail: {}, cancelable: true })));
+    await expect(page.locator('#rtAll')).toContainText('Routinen werden geladen');
+    await request.patch(`/api/bots/${other.id}`, { data: { name: 'Ladeneu' } });
+    await expect(page.locator('.sb-row', { hasText: 'Ladeneu' })).toBeVisible();
+    await expect(page.locator('#rtAll')).toContainText('Routinen werden geladen');
+    release();
+    await expect(page.locator('#rtAll')).not.toContainText('Routinen werden geladen');
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await request.delete(`/api/bots/${other.id}`);
+  }
+});
+
 test('a partial overview offers retry, lists purchase limits and revokes only after confirmation', async ({ page, request }) => {
   const [first] = await (await request.get('/api/bots')).json();
   const other = await (await request.post('/api/bots', { data: { name: 'Einkaufshelfer', harness: 'claude' } })).json();
