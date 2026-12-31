@@ -38,7 +38,9 @@ account, so one Orbi could have signed all others into another account.
   sign-in changed the login meanwhile.
 - Only `invalid_grant` and the refresh-token-reused/expired/invalidated answers count as refused:
   the program is marked for a new sign-in once, and that login is not tried again until a new
-  sign-in changes it. Any other failure backs off 5 minutes. Never a loop, no redirects.
+  sign-in changes it. A program that runs on its own API key is not marked; when the key is
+  deleted, the login is tried once more. Any other failure backs off 5 minutes. Never a loop, no
+  redirects.
 - Cursor and Antigravity are not renewed by the server.
 
 ## Consequences

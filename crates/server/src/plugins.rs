@@ -1227,7 +1227,7 @@ impl App {
 
     /// Disconnects the given accounts of one plugin, or all of them.
     pub fn disconnect_plugin_accounts(
-        &self,
+        self: &Arc<Self>,
         plugin: &str,
         ids: Option<&[String]>,
     ) -> Result<Value, ApiError> {
@@ -1251,14 +1251,18 @@ impl App {
         let mut failed = Vec::new();
         for id in targets {
             match self.composio("DELETE", &format!("/connected_accounts/{id}"), None) {
-                Ok(_) => removed.push(id),
+                Ok(_) => {
+                    // Composio no longer lists it, so nothing else would end its open card.
+                    self.finish_connect_card(&id, "failed");
+                    removed.push(id);
+                }
                 Err(_) => failed.push(id),
             }
         }
         Ok(json!({"ok":failed.is_empty(), "removed":removed, "failedIds":failed}))
     }
 
-    pub fn disconnect_plugin(&self, account_id: &str) -> Result<Value, ApiError> {
+    pub fn disconnect_plugin(self: &Arc<Self>, account_id: &str) -> Result<Value, ApiError> {
         safe_slug(account_id)?;
         let account = self
             .connected_accounts()?
@@ -1269,6 +1273,7 @@ impl App {
             .ok_or_else(|| "Connected account not found for this installation".to_string())?;
         let id = text(&account, &["id", "connected_account_id"]).expect("matched id");
         self.composio("DELETE", &format!("/connected_accounts/{id}"), None)?;
+        self.finish_connect_card(&id, "failed");
         Ok(json!({"ok":true}))
     }
 
@@ -2040,12 +2045,16 @@ impl App {
         ];
         // A server that never reads its input would block this write for good if it ran here,
         // before the timeout starts. The thread ends when the process is killed below.
+        // Over stdio the end of the input tells the server to stop, and some then drop the call they
+        // are working on: the input stays open until the answer is there (`hold`).
+        let (hold, held) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || {
             for value in requests {
                 if writeln!(input, "{value}").is_err() {
                     break;
                 }
             }
+            let _ = held.recv();
         });
         let output = child.stdout.take().expect("piped stdout");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2073,8 +2082,9 @@ impl App {
                     ))
                 })
             });
-        let _ = child.kill();
-        let _ = child.wait();
+        // A starter like `npx` runs the server as a child of its own: all of them end.
+        crate::computer::kill_group(&mut child);
+        drop(hold);
         result
             .map(|value| self.vault.mask_json(&value))
             .map_err(|error| CallFailed {
@@ -2571,19 +2581,22 @@ fn hide_composio(plugins: &mut Vec<Value>) {
     });
 }
 
-/// A third-party command server never gets the login password or the vault key.
 /// How long a command-based MCP server may take to answer (also when it never reads its input).
 #[cfg(not(test))]
 const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
 #[cfg(test)]
 const MCP_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// A third-party command server never gets the login password or the vault key. It leads a process
+/// group of its own, so what it starts can be ended with it (`kill_group`).
 fn mcp_process(server: &McpServer) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(&server.command);
     command
         .args(&server.args)
         .env_remove("AUTH_PASSWORD")
-        .env_remove("ORBITBOT_VAULT_KEY");
+        .env_remove("ORBITBOT_VAULT_KEY")
+        .process_group(0);
     command
 }
 
@@ -2995,12 +3008,14 @@ mod tests {
     }
 
     /// A stand-in for the few Composio routes a connect card uses; every account it links has the status in `status`.
+    /// It refuses to delete an account while that is `INITIALIZING`.
     fn fake_connect(status: Arc<std::sync::Mutex<&'static str>>) -> String {
         use std::io::{BufRead, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             let mut links = 0;
+            let mut deleted: Vec<String> = Vec::new();
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
@@ -3014,15 +3029,25 @@ mod tests {
                     line.clear();
                 }
                 std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+                let mut code = 200;
                 let body = if first.starts_with("POST /connected_accounts/link") {
                     links += 1;
                     json!({"redirect_url":format!("https://connect.test/{links}"), "connected_account_id":format!("ca_{links}")})
                 } else if first.starts_with("GET /connected_accounts") {
                     let status = *status.lock().unwrap();
                     let items: Vec<Value> = (1..=links)
-                        .map(|n| json!({"id":format!("ca_{n}"), "toolkit":{"slug":"gmail"}, "status":status}))
+                        .map(|n| format!("ca_{n}"))
+                        .filter(|id| !deleted.contains(id))
+                        .map(|id| json!({"id":id, "toolkit":{"slug":"gmail"}, "status":status}))
                         .collect();
                     json!({"items":items})
+                } else if let Some(path) = first.strip_prefix("DELETE /connected_accounts/") {
+                    if *status.lock().unwrap() == "INITIALIZING" {
+                        code = 500;
+                    } else {
+                        deleted.extend(path.split_whitespace().next().map(String::from));
+                    }
+                    json!({"success":code == 200})
                 } else if first.starts_with("GET /auth_configs") {
                     json!({"items":[{"id":"ac_1", "toolkit":{"slug":"gmail"}, "status":"ENABLED"}]})
                 } else {
@@ -3031,7 +3056,7 @@ mod tests {
                 .to_string();
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -3222,6 +3247,58 @@ mod tests {
             app.watch_connect_cards();
             assert_eq!(card(id)["status"], "connected");
             assert_eq!(wakes(), 1, "the Orbi carries on once");
+        };
+        tokio::task::spawn_blocking(steps).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connect_card_fails_when_its_account_is_disconnected() {
+        let steps = move || {
+            let status = Arc::new(std::sync::Mutex::new("INITIALIZING"));
+            let app = connect_app(status.clone());
+            let bot = app.db.create_bot("Orbi", None, "none", None, None, true);
+            let shown = app.connect_plugin(Some(&bot.id), "gmail", false).unwrap();
+            let id = shown["messageId"].as_i64().unwrap();
+            let card = || app.db.message(id).unwrap().card.unwrap();
+            let waits = |account: &str| {
+                let key = format!("composio_card_{account}");
+                app.db.meta(&key).is_some_and(|value| !value.is_empty())
+            };
+            let disconnect = |account: &str| {
+                let ids = [account.to_string()];
+                app.disconnect_plugin_accounts("gmail", Some(ids.as_slice()))
+                    .unwrap()
+            };
+
+            // Composio refuses: the account is still there, and so is the sign-in.
+            assert_eq!(disconnect("ca_1")["failedIds"], json!(["ca_1"]));
+            assert!(app.disconnect_plugin("ca_1").is_err());
+            assert_eq!(card()["status"], "pending");
+            assert!(waits("ca_1"));
+
+            *status.lock().unwrap() = "INITIATED";
+            assert_eq!(disconnect("ca_1")["removed"], json!(["ca_1"]));
+            assert_eq!(card()["status"], "failed");
+            assert!(!waits("ca_1"), "nothing is left to ask Composio about");
+            app.renew_connect_card(&bot.id, id).unwrap();
+            assert_eq!(card()["accountId"], "ca_2");
+
+            app.disconnect_plugin("ca_2").unwrap();
+            assert_eq!(card()["status"], "failed");
+            assert!(!waits("ca_2"));
+            app.renew_connect_card(&bot.id, id).unwrap();
+            let events = || {
+                let messages = app.db.messages_page(&bot.id, None, 50, None);
+                messages.iter().filter(|m| m.role == "event").count()
+            };
+            assert_eq!(events(), 0, "a disconnected account wakes nobody");
+
+            // A sign-in that went through stays what it was.
+            *status.lock().unwrap() = "ACTIVE";
+            app.watch_connect_cards();
+            assert_eq!(card()["status"], "connected");
+            app.disconnect_plugin("ca_3").unwrap();
+            assert_eq!(card()["status"], "connected");
         };
         tokio::task::spawn_blocking(steps).await.unwrap();
     }
@@ -4308,6 +4385,55 @@ mod opus_tests {
         assert!(error.error.contains("Unknown tool"), "{}", error.error);
         assert!(!error.error.contains("geheimwert-4711"), "{}", error.error);
         assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// The Python SDK drops the calls it is working on when its input ends. This one dies then.
+    #[test]
+    fn a_command_server_keeps_its_input_until_it_has_answered() {
+        let app = crate::runner::test_app();
+        let server = command_server(
+            r#"read a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read b; read c; exec 3<&0; (cat <&3 >/dev/null; kill -9 $$) & sleep 0.4; echo '{"jsonrpc":"2.0","id":2,"result":{"ok":true}}'"#,
+        );
+        let answer = app
+            .mcp_command(&server, "tools/call", json!({"name":"x"}))
+            .unwrap();
+        assert_eq!(answer, json!({"ok":true}));
+    }
+
+    /// `npx` starts the real server as a child: that one must not stay behind, neither after an
+    /// answer nor after a timeout.
+    #[test]
+    fn what_a_command_server_started_ends_with_it() {
+        let app = crate::runner::test_app();
+        for (name, answer) in [
+            (
+                "answered",
+                r#"echo '{"jsonrpc":"2.0","id":2,"result":{"ok":true}}';"#,
+            ),
+            ("silent", ""),
+        ] {
+            let file = app.cfg.data_dir.join(name);
+            let server = command_server(&format!(
+                "sleep 300 & echo $! > '{}'; read a; read b; read c; {answer} wait",
+                file.display()
+            ));
+            let result = app.mcp_command(&server, "tools/call", json!({"name":"x"}));
+            assert_eq!(result.is_ok(), !answer.is_empty(), "{name}: {result:?}");
+            let child = std::fs::read_to_string(&file).unwrap();
+            let runs = || {
+                std::process::Command::new("kill")
+                    .args(["-0", child.trim()])
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            let until = std::time::Instant::now() + Duration::from_secs(2);
+            while runs() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!runs(), "{name}: process {} still runs", child.trim());
+        }
     }
 
     /// A server that took the call and ended without an answer may have run it. One that never got

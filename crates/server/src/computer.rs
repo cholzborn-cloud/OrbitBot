@@ -1543,6 +1543,17 @@ pub fn limited_output(command: Command) -> Result<std::process::Output, String> 
     output_within(command, QUERY_TIMEOUT)
 }
 
+/// Ends a child that was started with `process_group(0)`, with everything it started in its group.
+pub(crate) fn kill_group(child: &mut std::process::Child) {
+    // Before `wait`: until then the number of the group cannot belong to another program.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// `limited_output` with another limit.
 pub fn output_within(
     mut command: Command,
@@ -1586,12 +1597,7 @@ pub fn output_within(
             stderr,
         }),
         _ => {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", child.id())])
-                .stderr(Stdio::null())
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_group(&mut child);
             Err(format!("no answer within {} s", limit.as_secs()))
         }
     }
