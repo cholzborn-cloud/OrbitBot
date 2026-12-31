@@ -10,6 +10,11 @@ use serde::Serialize;
 /// Starts the block `carry_files` appends to a brief; the list of copies follows.
 const FILES_START: &str = "\n\nDateien von ";
 const FILES_MARK: &str = " liegen als Kopie ";
+/// Start and end of the line that names the files which stayed behind.
+const LEFT_OUT_START: &str = "\n\nNicht mitgegeben: ";
+const LEFT_OUT_END: &str = ". Frag nach einer kleineren Fassung oder einzeln danach.";
+/// In the line of `carry_files` about whole folders.
+const FOLDERS_MARK: &str = " gezeigt, aber ganze Ordner werden nicht weitergegeben.";
 
 /// One handoff as the user's chat shows it (`handoff` on a `sent` or `peer` message).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,12 +85,46 @@ fn has_text(text: Option<&str>) -> bool {
     text.is_some_and(|t| !t.trim().is_empty() && t.trim() != "(Keine Antwort.)")
 }
 
-/// Removes the block that lists the files copied to the asked Orbi.
-fn without_files(text: &str) -> &str {
-    match text.rfind(FILES_START) {
-        Some(at) if text[at..].contains(FILES_MARK) => &text[..at],
-        _ => text,
+/// The line `carry_files` adds for the files that did not go along; "" without one.
+pub fn left_out_line(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
     }
+    format!("{LEFT_OUT_START}{}{LEFT_OUT_END}", files.join(", "))
+}
+
+/// Where the last block of `carry_files` starts in `text`, if there is one.
+fn last_block(text: &str) -> Option<usize> {
+    let block = |start: &str, mark: &str| {
+        text.rfind(start)
+            .filter(|at| text[*at..].contains(mark))
+            .unwrap_or(text.len())
+    };
+    let at = block(FILES_START, FILES_MARK).min(block(LEFT_OUT_START, LEFT_OUT_END));
+    (at < text.len()).then_some(at)
+}
+
+/// Removes the block that lists the files copied to the asked Orbi and those that stayed behind.
+fn without_files(text: &str) -> &str {
+    let Some(at) = last_block(text) else {
+        return text;
+    };
+    let mut own = &text[..at];
+    // Every turn of a job brings a block of its own: they stand one behind the other.
+    let only_files = |part: &str| {
+        part.lines().all(|line| {
+            let starts = |start: &str| line.starts_with(start.trim_start());
+            line.is_empty()
+                || line.starts_with("- ")
+                || starts(FILES_START)
+                || starts(LEFT_OUT_START)
+                || line.contains(FOLDERS_MARK)
+        })
+    };
+    while let Some(at) = last_block(own).filter(|at| only_files(&own[*at..])) {
+        own = &own[..at];
+    }
+    own
 }
 
 /// The block that lists the files copied to the asked Orbi, or "".
@@ -205,6 +244,28 @@ mod tests {
         assert_eq!(view(&d, "Bea").say, "");
         d.say = Some("  Ich frage Bea.  ".into());
         assert_eq!(view(&d, "Bea").say, "Ich frage Bea.");
+    }
+
+    #[test]
+    fn what_stayed_behind_is_for_the_orbi_only() {
+        assert_eq!(left_out_line(&[]), "");
+        let left = left_out_line(&["„film.mp4“ (über 25 MB)".into()]);
+        let list = "\n\nDateien von Ava liegen als Kopie auf deinem Rechner:\n- a.txt → /x/a.txt";
+        for block in [left.clone(), format!("{list}{left}")] {
+            let raw = format!("Ja.{block}");
+            assert_eq!(shown_reply(&raw), "Ja.");
+            assert_eq!(files_block(&raw), block);
+        }
+        // Two turns of one job brought a block each.
+        assert_eq!(shown_reply(&format!("Ja.{list}{left}{list}")), "Ja.");
+        assert_eq!(shown_reply(&format!("Ja.{left}{left}")), "Ja.");
+        let folder = "\n\nAva hat dir „app“ gezeigt, aber ganze Ordner werden nicht weitergegeben. Frag nach den Dateien, die du brauchst.";
+        assert_eq!(shown_reply(&format!("Ja.{list}{folder}{list}")), "Ja.");
+        // The Orbi's own words stay.
+        let between = format!("Eins.{list}\n\nZwei.{list}");
+        assert!(shown_reply(&between).ends_with("Zwei."));
+        let own = "Fertig.\n\nNicht mitgegeben: die Preise.";
+        assert_eq!(shown_reply(own), own);
     }
 
     #[test]

@@ -4777,6 +4777,16 @@ impl Db {
             .map_err(DbError::from)
     }
 
+    /// Nobody could answer for `ms` (the computer slept): every open delegation gets that long more.
+    pub fn shift_delegation_deadlines(&self, ms: i64) -> DbResult<usize> {
+        self.c()
+            .execute(
+                "UPDATE delegations SET deadline = deadline + ?1 WHERE status IN ('queued', 'running') AND deadline IS NOT NULL",
+                [ms],
+            )
+            .map_err(DbError::from)
+    }
+
     pub fn delegation(&self, id: i64) -> Option<Delegation> {
         self.c()
             .query_row(
@@ -6101,6 +6111,25 @@ mod tests {
             .unwrap();
         let failed = db.delegation(other.id).unwrap();
         assert!(db.add_shown_reply(&failed).unwrap().is_some());
+    }
+
+    #[test]
+    fn time_nobody_could_answer_in_moves_only_open_deadlines() {
+        let db = Db::open(std::path::Path::new(":memory:")).unwrap();
+        let ava = db.create_bot("Ava", None, "claude", None, None, true);
+        let bea = db.create_bot("Bea", None, "claude", None, None, false);
+        let [open, ended, free] = ["k1", "k2", "k3"].map(|key| {
+            let mut new = new_delegation(&ava.id, &bea.id, "Prüf das", key);
+            new.deadline = (key != "k3").then_some(1_000);
+            db.create_delegation(&new).unwrap().0.id
+        });
+        db.move_delegation(ended, &DELEGATION_OPEN, "answered", Some("ja"))
+            .unwrap();
+        assert_eq!(db.shift_delegation_deadlines(500).unwrap(), 1);
+        let deadline = |id| db.delegation(id).unwrap().deadline;
+        assert_eq!(deadline(open), Some(1_500));
+        assert_eq!(deadline(ended), Some(1_000));
+        assert_eq!(deadline(free), None);
     }
 
     #[test]

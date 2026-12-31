@@ -547,6 +547,8 @@ const SERVER_LINES = [
   [/^(.+?): (?:Zu viele Mails auf einmal\. Einige werden nicht bearbeitet|zu viele Mails auf einmal, einige warten nicht)\.$/, (_, name) => `${name}: Too many emails at once. Some will not be handled.`], // the second wording: older versions
   [/^(.+?): Mails von dir selbst zählen nicht, teste von einer anderen Adresse\.$/, (_, name) => `${name}: emails from yourself do not count, test from another address.`],
   [/^(\d+) (?:neue Einträge|neuer Eintrag)$/, (_, n) => `${n} new ${n === '1' ? 'entry' : 'entries'}`], // learn_api.rs: "1 neuer Eintrag", "3 neue Einträge"
+  // delegation.rs `closing_reason_with`: why a handoff ended, then what the Orbi had. Before the reasons, which match to the end.
+  [/^([\s\S]+?)\n\nDas hatte ([^\n]+) schon:\n([\s\S]+)$/, (_, why, name, had) => `${serverText(why)}\n\n${name} already had this:\n${had}`],
   [/^Die Gruppe wurde gestoppt\.$/, () => 'The group was stopped.'],
   [/^(\S+) wurde pausiert, bevor die Aufgabe fertig war\.$/, (_, name) => `${name} was paused before the task was done.`],
   [/^(\S+) war zu lange dran und hat aufgehört\.$/, (_, name) => `${name} took too long and stopped.`],
@@ -587,6 +589,7 @@ const SERVER_LINES = [
   [/^Liest Zugangsdaten auf deinem Mac \(([^)]*)\)(?:: ([\s\S]*))?$/, (_, stores, rest) => `Reads login details on your Mac (${storeNames(stores)})${rest === undefined ? '' : `: ${rest}`}`],
   // Why a handoff ended without an answer (chat/handoff.rs, runner.rs). Last: a name may hold spaces, so these match widely.
   [/^([^.:]+) wurde gestoppt\.$/, (_, name) => `${name} was stopped.`],
+  [/^([^.:]+) wurde pausiert\.$/, (_, name) => `${name} was paused.`],
   [/^([^.:]+) wurde gelöscht\.$/, (_, name) => `${name} was deleted.`],
   [/^([^.:]+) hat ohne Text geantwortet\.$/, (_, name) => `${name} answered without text.`],
   [/^([^.:]+) ist fehlgeschlagen\.$/, (_, name) => `${name} failed.`],
