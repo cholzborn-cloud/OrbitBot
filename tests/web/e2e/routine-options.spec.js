@@ -203,3 +203,22 @@ test('what is chosen under "Mehr" is saved: when it writes and who goes on with 
   expect(saved.report).toBe('news');
   expect(saved.next).toEqual([{ botId: otherId, brief: 'Schreib daraus einen Text.' }]);
 });
+
+test('"Mehr" opens and saves with the keyboard alone', async ({ page, request }) => {
+  await make(request, {});
+  await page.reload();
+  await openRoutines(page);
+  await change(page, false);
+  const tabTo = async selector => {
+    const target = page.locator(selector);
+    for (let n = 0; n < 30 && !await target.evaluate(element => element === document.activeElement); n++) await page.keyboard.press('Tab');
+    await expect(target).toBeFocused();
+  };
+  await tabTo('#rtMore > summary');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#rtReport')).toBeVisible();
+  await tabTo('#rtReport .select__trigger');
+  await tabTo('#rtSave');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#rtSave')).toHaveCount(0);
+});

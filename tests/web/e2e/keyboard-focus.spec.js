@@ -167,3 +167,17 @@ test('a window opened from a menu gives the focus back to the button of that men
   await expect(dialog).toBeHidden();
   await expect(page.locator('#sbProfile')).toBeFocused();
 });
+
+test('a save that fails gives the focus back to its button, and Tab stays in the dialog', async ({ page }) => {
+  await start(page);
+  await page.route('**/api/bots/*', route => route.request().method() === 'PATCH' ? route.fulfill({ status: 500, json: { error: 'x' } }) : route.continue());
+  const { id } = (await (await page.request.get('/api/bots')).json()).find(bot => bot.name === 'Orbi');
+  await page.evaluate(botId => window.dispatchEvent(new CustomEvent('orbit:open-orbi-editor', { detail: { botId } })), id);
+  await page.locator('#orbiJob').fill('Geht nicht durch');
+  await page.locator('#orbiSave').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#orbiEditorError')).not.toBeEmpty();
+  await expect(page.locator('#orbiSave')).toBeFocused();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => !!document.activeElement.closest('.dialog'))).toBe(true);
+});

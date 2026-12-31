@@ -754,6 +754,11 @@ const plainEntry = text => String(text || '').replace(/^\s*(?:[-*+]|\d+\.)\s+/, 
 function openMemoryTrash() {
   const dialog = modal({ title: t('Aussortiert', 'Removed'), className: 'st-memory st-trash', body: '<div class="st-memory-body" data-trash-body></div>', foot: `<button type="button" class="btn primary" data-close>${t('Fertig', 'Done')}</button>` });
   const box = dialog.card.querySelector('[data-trash-body]');
+  const fill = html => {
+    const held = box.contains(document.activeElement) || document.activeElement === document.body;
+    box.innerHTML = html;
+    if (held) { dialog.card.tabIndex = -1; dialog.card.focus({ preventScroll: true }); } // the pressed button is gone: the keyboard stays in the dialog
+  };
   const show = ({ entries }) => {
     const day = 24 * 60 * 60 * 1000;
     const rows = (entries || []).map(entry => {
@@ -769,25 +774,27 @@ function openMemoryTrash() {
           + button(t('Löschen', 'Delete'), `data-forget="${entry.id}"`, 'small danger quiet'),
       });
     }).join('');
-    box.innerHTML = rows ? card(rows) : `<p class="st-hint-text" role="status">${t('Noch nichts aussortiert.', 'Nothing has been removed yet.')}</p>`;
+    fill(rows ? card(rows) : `<p class="st-hint-text" role="status">${t('Noch nichts aussortiert.', 'Nothing has been removed yet.')}</p>`);
   };
   const failed = error => toast(germanError(error, t('Das hat nicht geklappt. Versuch es noch einmal.', 'That did not work. Try again.')), true);
   const load = async () => {
-    box.innerHTML = `<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`;
+    fill(`<p class="st-load" role="status">${loadingRing()}${t('Wird geladen …', 'Loading …')}</p>`);
     try { show(await ask('memory/trash')); }
-    catch (error) { box.innerHTML = errorBand(germanError(error, t('Die Liste konnte nicht geladen werden.', 'The list could not be loaded.')), 'trash-again'); }
+    catch (error) { fill(errorBand(germanError(error, t('Die Liste konnte nicht geladen werden.', 'The list could not be loaded.')), 'trash-again')); }
   };
   dialog.card.addEventListener('click', async event => {
     if (event.target.closest('[data-action="trash-again"]')) { load(); return; }
-    const forget = event.target.closest('[data-forget]');
+    const forget = event.target.closest('[data-forget]'); // off only once the deletion runs: after "Abbrechen" the focus comes back to it
     if (forget && !forget.disabled) {
-      forget.disabled = true;
       let left;
       try {
-        if (!await confirmDialog({ run: async () => { left = await ask(`memory/trash/${forget.dataset.forget}`, 'DELETE'); }, title: t('Endgültig löschen?', 'Delete for good?'), text: t('Dieser Eintrag lässt sich danach nicht mehr zurückholen.', 'You cannot bring this entry back afterwards.'), confirm: t('Löschen', 'Delete'), danger: true })) { forget.disabled = false; return; }
+        if (!await confirmDialog({ run: async () => { forget.disabled = true; left = await ask(`memory/trash/${forget.dataset.forget}`, 'DELETE'); }, title: t('Endgültig löschen?', 'Delete for good?'), text: t('Dieser Eintrag lässt sich danach nicht mehr zurückholen.', 'You cannot bring this entry back afterwards.'), confirm: t('Löschen', 'Delete'), danger: true })) return;
         show(left);
       }
-      catch (error) { forget.disabled = false; failed(error); }
+      catch (error) {
+        forget.disabled = false; failed(error);
+        if (document.activeElement === document.body) forget.focus({ preventScroll: true });
+      }
       return;
     }
     const restore = event.target.closest('[data-restore]');
