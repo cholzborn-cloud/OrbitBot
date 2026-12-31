@@ -608,6 +608,30 @@ fn work_that_stands_still_is_an_occasion_until_it_moves() {
 }
 
 #[test]
+fn a_plain_ask_that_stayed_open_is_no_job_that_stands_still() {
+    use crate::mission::{ChatRef, NewMission};
+    let t = Test::new();
+    let chat = ChatRef::Direct(t.orbi.id.clone());
+    let new = NewMission::minimal(chat, t.orbi.id.clone(), "Zahlen holen".into(), None);
+    t.app.db.create_mission(&new).unwrap();
+    t.sql("UPDATE missions SET updated_at = ?", [at(3, 8, 0).ms]);
+    assert_eq!(t.found(&at(3, 15, 0)), []);
+    // Nor does it hide what the Orbi wrote down itself.
+    let note = crate::db::TaskNote {
+        goal: "Steuer sortieren".into(),
+        done: String::new(),
+        next: "Belege vom Mai".into(),
+        revision: 1,
+        updated_at: at(3, 8, 0).ms,
+    };
+    t.app.db.put_task_note(&t.orbi.id, &note).unwrap();
+    assert!(t.only(&at(3, 15, 0)).key.starts_with("note:"));
+    // With a plan it is a job.
+    t.sql("UPDATE missions SET revision = 1", []);
+    assert!(t.only(&at(3, 15, 0)).key.starts_with("mission:"));
+}
+
+#[test]
 fn unfinished_notes_count_unless_the_user_went_on_or_stopped_it() {
     let t = Test::new();
     t.app

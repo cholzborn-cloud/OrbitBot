@@ -29,7 +29,7 @@ Codes the web app and the Mac app map to German sentences:
 
 | Code | Status | When |
 | --- | --- | --- |
-| `orbi_working` / `group_working` | 409 | The Orbi or group is busy. Queued turns and open missions also block clearing the chat. |
+| `orbi_working` / `group_working` | 409 | The Orbi or group is busy. Queued turns, open plans and open handoffs also block clearing the chat; what is left of an ended plain ask does not. |
 | `group_empty` | 409 | The group has no members. Add Orbis before sending a new message. |
 | `stale_version` | 409 | The Orbi changed since `version` was read |
 | `already_decided` / `already_answered` | 409 | Approval or card was answered before (also from another window) |
@@ -1074,7 +1074,7 @@ user's words win. Changing them sends an `instructions` event.
 
 | Method and path | Body / query | Response |
 | --- | --- | --- |
-| `DELETE /api/bots/:id/messages` | | `{ok,kept}` clears that direct chat; the order cards of orders still `approved`, `paying`, `waiting_3ds` or `unknown` and the cards of pending approvals stay (`kept`, also in the `messagesCleared` event). It also deletes the session files the AI programs keep of this chat (where the Orbi has a home of its own, not over SSH), its work log and its decided approvals (not those of orders and purchase permissions), and resets the task note, unread count and direct AI session. `409 orbi_working` during active or queued work (even if paused), an open mission, Mac wait, takeover, reset or deletion. |
+| `DELETE /api/bots/:id/messages` | | `{ok,kept}` clears that direct chat; the order cards of orders still `approved`, `paying`, `waiting_3ds` or `unknown` and the cards of pending approvals stay (`kept`, also in the `messagesCleared` event). It also deletes the session files the AI programs keep of this chat (where the Orbi has a home of its own, not over SSH), its work log and its decided approvals (not those of orders and purchase permissions), and resets the task note, unread count and direct AI session. `409 orbi_working` during active or queued work (even if paused), an open plan or handoff, Mac wait, takeover, reset or deletion. |
 | `DELETE /api/groups/:id/messages` | | `{ok}` clears the group history and the members' hidden turns, resets each member's session in that group and deletes its files, and the work log and decided approvals of this group. Active or queued group turns and an open group mission return `409 group_working`. |
 | `POST /api/messages/:id/reactions` | `{emoji}`; toggles the user's reaction | `{reactions:[Reaction]}` |
 | `GET /api/search` | `q=<1..200 chars>&limit=<1..100>` (default 30) | `{hits:[SearchHit]}`: a message that is exactly `q` first, then the newest |

@@ -5104,13 +5104,9 @@ fn clear_group(app: &Arc<App>, id: &str) -> Res<()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _round = app.lock_group_rounds();
     need_group(app, id)?;
+    let chat = mission::ChatRef::Group(id.to_owned());
     // Like a direct chat: a running or queued group turn would point at deleted messages.
-    if app.group_busy(id)
-        || app.db.group_turn_open(id)
-        || app
-            .current_mission(&mission::ChatRef::Group(id.to_owned()))
-            .is_some()
-    {
+    if app.group_busy(id) || app.db.group_turn_open(id) || app.blocks_clearing(&chat) {
         return Err(ApiError::coded(
             StatusCode::CONFLICT,
             "group_working",
@@ -5121,6 +5117,7 @@ fn clear_group(app: &Arc<App>, id: &str) -> Res<()> {
     let key = format!("group:{id}");
     let newest = app.newest_shown(&key);
     app.db.clear_group_messages(id)?;
+    app.stop_plan(&chat);
     app.drop_stale_archive(&key, newest);
     app.send(json!({ "type": "messagesCleared", "chatType": "group", "chatId": id }));
     Ok(())

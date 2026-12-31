@@ -133,7 +133,8 @@ and a fingerprint of the send's content (`id.fingerprint` in `client_id`) with t
 message before dispatch, in the same write as any card the message answers. Retrying that
 key in the same chat returns the stored message, including after a restart, and queues it
 if its turn never started. The same key with other content returns `409`. A file can be sent with `text:""`.
-Active or queued turns and open missions block a clear, including paused work. Direct
+Active or queued turns, open plans and open handoffs block a clear, including paused work; what is
+left of an ended plain ask is cancelled with it. Direct
 chats also check Mac waits, takeover, reset and deletion. Clearing removes the messages
 and resets the direct session or the group's per-member sessions in one transaction.
 A direct clear also resets unread state and the task note. The server publishes
@@ -253,15 +254,15 @@ longer draws a live mission card or a separate report card.
   goes on. Other work (a routine, a job for another Orbi, another chat) goes back into the queue and runs on afterwards.
   The server writes no ready-made answers in the Orbi's name; what it has to say itself is a small card ([ADR 23](adr/0023-chat-as-messages.md)).
 - **Finish reminder.** At the end of a turn, `mission_after_turn` checks an open own plan in the direct
-  chat. If the Orbi waits for nothing (no open delegation, no new question or handoff card, no queued
-  user message) and the gate lists something, the server queues one event that starts with
+  chat. If the Orbi waits for nothing (no open delegation, no open question or handoff card since the
+  plan began, the next open step is not the user's, no queued turn that looks at this plan again), the server queues one event that starts with
   `[Auftrag offen]` and names what is missing, also when only `botctl finish` is missing. It is skipped
   after an `[agent]` turn for another Orbi and after a status question. At most 2 per mission, the
   second only after step progress. SQLite stores the count and time of the last reminder.
   `recover` restores both for open missions. The event carries
   `continues` (the order) and `finishCheck`; it is a reminder, not a new approval
   ([ADR 16](adr/0016-one-approval-per-request.md)). In a group, when a round goes quiet, the owner of
-  the open planned group mission gets a `finish` turn under the same cap ([ADR 20](adr/0020-group-conversations.md)).
+  the open planned group mission gets a `finish` turn under the same cap, also not while the next open step is the user's ([ADR 20](adr/0020-group-conversations.md)).
 - **Proof files.** `botctl step done --file|--screenshot` checks locally that the path exists, is a
   file and is not empty before the API call; otherwise it fails and the step stays open. The server
   does no file check, so there is nothing to undo.
