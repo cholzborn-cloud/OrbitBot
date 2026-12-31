@@ -11,9 +11,11 @@ it. The page comes from an AI that reads mails and web pages, so it counts as ho
 ## Decision
 
 - **A click on the card opens the running page** in the existing preview window, with reload, full screen, download and close.
-- **Two walls, each enough for the login, the API, the files and the window around it.** The frame has `sandbox="allow-scripts
-  allow-pointer-lock"`, never `allow-same-origin`: the page is a stranger to the app. The answer of
+- **Two walls, each enough for the login, the API, the files and the window around it.** The frame has `sandbox="allow-forms
+  allow-scripts allow-pointer-lock"`, never `allow-same-origin`: the page is a stranger to the app. The answer of
   `GET /api/attachments/{id}/preview` carries the same sandbox and a policy with no source but `data:` and `blob:`.
+- **Forms work for the page itself.** Without `allow-forms` Chromium does not even tell the page's own `submit` handler. A form that would really
+  be sent stops at `form-action 'none'`, and this server refuses one from the frame like every other address (below).
 - **The address is no new door.** It needs the login like every other, serves HTML only, and a browser that opens it as a page of its
   own gets `403`.
 - **A page that leads itself elsewhere gets nothing.** The app's own policy stops other sites. For addresses of this server, a request
@@ -22,7 +24,7 @@ it. The page comes from an AI that reads mails and web pages, so it counts as ho
   `location.reload()` in a game works; after five starts in ten seconds it stops.
 - **A small script runs in front of the page** (`preview-prelude.js`). It is for comfort, not a wall: `localStorage` that lasts until the
   page reloads or closes (the browser throws otherwise), no sound before the first click or key, Escape closes the window, a note when
-  something from the internet or another file is missing, no WebRTC and no camera.
+  something from the internet or another file is missing, also for a click on a link to one (the page then stays as it is), no WebRTC and no camera.
 - **Full screen takes the whole window with its bar**, not the page alone, so the close button stays and no page can pass for another app.
 - **No `alert`, `confirm` or `prompt`** (no `allow-modals`): in a loop they would lock the window. A game that asks with
   `confirm` always hears "no".

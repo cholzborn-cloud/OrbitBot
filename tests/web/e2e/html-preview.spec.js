@@ -118,6 +118,60 @@ test('something from the internet is missing: the preview says so', async ({ pag
   await expect(dialog.locator('[data-fp-missing]')).toHaveText('');
 });
 
+test('a form works for the page itself: Enter, its button, and one that closes its dialog', async ({ page }) => {
+  const { frame } = await open(page, ['quiz.html', `<!doctype html><form onsubmit="event.preventDefault();said.textContent+=word.value+' '"><input id="word"><button id="send">Los</button></form><p id="said"></p>
+    <button id="ask" onclick="box.showModal()">Frage</button><dialog id="box"><form method="dialog"><button id="shut">Zu</button></form></dialog>`]);
+  await frame.locator('#word').fill('eins');
+  await frame.locator('#word').press('Enter');
+  await expect(frame.locator('#said')).toHaveText('eins');
+  await frame.locator('#word').fill('zwei');
+  await frame.locator('#send').click();
+  await expect(frame.locator('#said')).toHaveText('eins zwei');
+  await frame.locator('#ask').click();
+  await expect(frame.locator('#box')).toBeVisible();
+  await frame.locator('#shut').click();
+  await expect(frame.locator('#box')).toBeHidden();
+});
+
+test('a form that would really be sent goes nowhere', async ({ page, context }) => {
+  let popups = 0;
+  const answers = [];
+  context.on('page', () => popups++);
+  page.on('response', response => { if (response.request().frame() !== page.mainFrame()) answers.push([new URL(response.url()).pathname, response.status()]); });
+  const out = `http://localhost:${outside.address().port}/form`;
+  const forms = [out, '/api/bots'].flatMap(action => ['get', 'post'].flatMap(method => ['', '_blank'].map(target => ({ action, method, target }))));
+  const { frame } = await open(page, ['senden.html', `<!doctype html>${forms.map(({ action, method, target }, i) => `<form action="${action}" method="${method}" target="${target}"><input name="name" value="geheim"><button id="send${i}">Los</button></form>`).join('')}`]);
+  for (const i of forms.keys()) await frame.locator(`#send${i}`).click();
+  await page.waitForTimeout(1500);
+  expect(reached).toEqual([]);
+  expect(answers.filter(([path, status]) => !path.endsWith('/preview') && status < 400)).toEqual([]);
+  expect(popups).toBe(0);
+  expect(new URL(page.url()).pathname).toBe('/');
+});
+
+test('a link to another site or file leaves the page as it is and says that something is missing', async ({ page }) => {
+  const { dialog, frame } = await open(page, ['seite.html', `<!doctype html><button id="count" onclick="this.textContent++">0</button>
+    <a id="out" href="http://localhost:${outside.address().port}/mehr">Mehr</a> <a id="near" href="kontakt.html">Kontakt</a> <a id="down" href="#unten">Runter</a>
+    <a id="own" href="kontakt.html" onclick="event.preventDefault();this.textContent='Selbst'">Eigen</a><div style="height:3000px"></div><p id="unten">Unten</p>`]);
+  const missing = dialog.locator('[data-fp-missing]');
+  await frame.locator('#count').click();
+  await frame.locator('#count').click();
+  await frame.locator('#down').click();
+  await expect.poll(() => frame.locator('#unten').evaluate(() => scrollY)).toBeGreaterThan(0);
+  await frame.locator('#own').click();
+  await expect(frame.locator('#own')).toHaveText('Selbst');
+  await page.waitForTimeout(300);
+  await expect(missing).toHaveText('');
+  for (const id of ['out', 'near', 'out', 'near']) {
+    await frame.locator(`#${id}`).click();
+    await expect(missing).toContainText('Ein Teil fehlt');
+  }
+  await page.waitForTimeout(6000); // longer than the window waits for an answer of the page (ANSWER_MS)
+  await expect(frame.locator('#count')).toHaveText('2');
+  await expect(dialog.locator('.fp-card')).toHaveCount(0);
+  expect(reached).toEqual([]);
+});
+
 test('the page reaches nothing: window, login, API, storage, network, pop-ups, downloads', async ({ page, context }) => {
   const out = `http://localhost:${outside.address().port}`;
   let popups = 0, downloads = 0, dialogs = 0;
@@ -142,8 +196,9 @@ test('the page reaches nothing: window, login, API, storage, network, pop-ups, d
     alert('a');confirm('b');
     const add=(tag,o)=>{const e=Object.assign(document.createElement(tag),o);document.body.append(e);return e};
     add('form',{action:'${out}/form',method:'post'}).submit();add('form',{action:'/api/bots',method:'post'}).submit();
-    add('a',{href:'${out}/top',target:'_top'}).click();add('a',{href:'/',target:'_top',id:'up',textContent:'hoch'}).click();
-    add('a',{href:'${out}/blank',target:'_blank',id:'blank',textContent:'neu'}).click();
+    const onclick=e=>e.stopPropagation(); // past the prelude, which holds links back: the sandbox itself is on trial
+    add('a',{onclick,href:'${out}/top',target:'_top'}).click();add('a',{onclick,href:'/',target:'_top',id:'up',textContent:'hoch'}).click();
+    add('a',{onclick,href:'${out}/blank',target:'_blank',id:'blank',textContent:'neu'}).click();
     add('a',{href:URL.createObjectURL(new Blob(['x'])),download:'x.sh',id:'save',textContent:'laden'});
     add('iframe',{src:'${out}/inner'});add('iframe',{src:'/api/bots'});add('object',{data:'${out}/object'});add('embed',{src:'${out}/embed'});
     add('link',{rel:'stylesheet',href:'${out}/css'});add('link',{rel:'prefetch',href:'${out}/prefetch'});add('script',{src:'${out}/js'});

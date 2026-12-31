@@ -419,6 +419,17 @@ describe('toast (WJ-03)', () => {
     expect(document.querySelectorAll('#toast')).toHaveLength(1);
     expect(document.querySelector('#toast').textContent).toBe('Zweiter Fehler');
   });
+  it('stands inside the element that fills the screen, and in the page again afterwards', async () => {
+    const { toast } = await import('../../../crates/server/assets/core/app.js');
+    const card = document.body.appendChild(document.createElement('div'));
+    const pillsIn = home => [...document.querySelectorAll('#toast')].map(pill => pill.parentElement === home);
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => card });
+    try { toast('Im Vollbild', true); } finally { delete document.fullscreenElement; }
+    expect(pillsIn(card)).toEqual([true]);
+    toast('Danach', true);
+    expect(pillsIn(document.body)).toEqual([true]);
+    card.remove();
+  });
 });
 
 describe('router', () => {

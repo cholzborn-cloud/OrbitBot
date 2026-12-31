@@ -329,7 +329,7 @@ function loadsIn(box, node, here) {
 const STARTS = 5, STARTS_IN = 10000, ANSWER_MS = 5000; // a game may start itself again (location.reload()), a page may not keep running away
 /**
  * Runs the HTML file in `box`. The frame has no `allow-same-origin`: its page is a stranger to this one, with no cookies, API or
- * window of ours, and the policy on the server's answer (preview.rs) gives it no network. All that comes out of it are the words
+ * window of ours, and the policy on the server's answer (preview.rs) gives it no network and sends no form. All that comes out of it are the words
  * 'escape' and 'missing' (something it wanted is not in the file). A page that led itself elsewhere is started again, a few times.
  */
 function runPage(box, file, { onEscape, onMissing } = {}) {
@@ -349,7 +349,7 @@ function runPage(box, file, { onEscape, onMissing } = {}) {
     const fresh = document.createElement('iframe');
     fresh.className = 'fp-frame';
     fresh.title = file.name;
-    fresh.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+    fresh.setAttribute('sandbox', 'allow-forms allow-scripts allow-pointer-lock');
     fresh.src = `${urlOf(file)}/preview`;
     fresh.addEventListener('load', () => {
       if (frame !== fresh) return;
@@ -473,7 +473,7 @@ export async function fillPreview(box, file, { thumbnail, page = {} } = {}) {
   box.removeAttribute('aria-busy');
 }
 
-const arrowSkip = 'input, textarea, select, [contenteditable="true"], .cp-track, [role="slider"], video, audio, .code-block, .fp-table-wrap';
+const arrowSkip = 'input, textarea, select, [contenteditable="true"], .cp-track, [role="slider"], video, audio, .code-block, .fp-table-wrap, .popover';
 
 /**
  * Opens the preview window. `files` are the files to leaf through (left and right arrow keys, or the two buttons), `index` the first one.
@@ -503,6 +503,7 @@ export function openFilePreview({ files, index = 0, native = null } = {}) {
   function filled() {
     const on = !!fullOn(), button = card.querySelector('[data-fp-page="full"]');
     if (!on) leftFull = performance.now();
+    menu?.close?.(); // it was placed for the other size, and not every window says resize here
     if (!button) return;
     button.title = on ? t('Vollbild beenden', 'Leave full screen') : t('Vollbild', 'Full screen');
     button.setAttribute('aria-label', button.title);

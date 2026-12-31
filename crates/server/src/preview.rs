@@ -12,7 +12,9 @@ use crate::{AppState, Res, attachment_bytes};
 
 /// `data:` and `blob:` hold only what the page already has. Pages made by an AI are one file with inline
 /// scripts and handlers, so these run: what keeps a script harmless is the frame, not the policy on scripts.
-const CSP: &str = "sandbox allow-scripts allow-pointer-lock; default-src 'none'; \
+/// `allow-forms` only lets a page hear its own `submit` event (Chromium asks the sandbox first); `form-action 'none'`
+/// stops every form that would really be sent.
+const CSP: &str = "sandbox allow-forms allow-scripts allow-pointer-lock; default-src 'none'; \
     script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; \
     img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src data: blob:; \
     worker-src data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; \
@@ -145,11 +147,18 @@ fn after_doctype(page: &[u8]) -> usize {
         let next = if rest.first().is_some_and(u8::is_ascii_whitespace) {
             Some(at + 1)
         } else if rest.starts_with(b"<!--") {
-            // `<!-->` is a whole comment, and `--!>` ends one too.
-            [find(at + 2, b"-->"), find(at + 4, b"--!>")]
-                .into_iter()
-                .flatten()
-                .min()
+            // `<!-->` is a whole comment, and `--!>` ends one too. One pass that stops at the first end: a search for
+            // each of the two to the end of the file would take hours in a file full of short comments.
+            (at + 2..page.len()).find_map(|from| {
+                let rest = &page[from..];
+                if rest.starts_with(b"-->") {
+                    Some(from + 3)
+                } else if from >= at + 4 && rest.starts_with(b"--!>") {
+                    Some(from + 4)
+                } else {
+                    None
+                }
+            })
         } else if rest.starts_with(b"<?") {
             find(at, b">")
         } else {
@@ -184,7 +193,10 @@ mod tests {
     #[test]
     fn the_policy_seals_the_page_off_and_opens_no_network() {
         let sandbox = CSP.split(';').next().unwrap();
-        assert_eq!(sandbox, "sandbox allow-scripts allow-pointer-lock");
+        assert_eq!(
+            sandbox,
+            "sandbox allow-forms allow-scripts allow-pointer-lock"
+        );
         for open in ["http:", "https:", "ws:", "wss:", "*", "allow-same-origin"] {
             assert!(!CSP.contains(open), "{open}");
         }
@@ -214,6 +226,23 @@ mod tests {
         ] {
             assert_eq!(at(early), 0, "{early}");
         }
+        assert_eq!(at("<!-- --!><!doctype html>x"), 24);
+        // `<!--!>` is still open: the script is part of the comment.
+        let open = "<!--!><script>1</script>--><!doctype html>";
+        assert_eq!(at(open), open.len());
+    }
+
+    #[test]
+    fn a_file_full_of_short_comments_is_read_in_one_pass() {
+        let started = std::time::Instant::now();
+        for comment in ["<!-->", "<!---->", "<!----!>"] {
+            let mut page = comment.repeat(400_000 / comment.len()).into_bytes();
+            assert_eq!(after_doctype(&page), 0, "{comment}");
+            page.extend_from_slice(b"<!doctype html>");
+            assert_eq!(after_doctype(&page), page.len(), "{comment}");
+        }
+        // A search to the end of the file for every comment takes minutes here.
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

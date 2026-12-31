@@ -33,7 +33,9 @@ async function open(page, { native } = {}) {
   if (native) await page.addInitScript(native);
   await page.route(url => url.pathname === `/api/bots/${me.id}/messages` && !url.search, route => route.request().method() === 'GET' ? route.fulfill({ json: messages }) : route.continue());
   for (const file of FILES) await page.route(`**/api/attachments/${file.id}`, route => route.fulfill({ status: 200, contentType: file.mediaType, body: file.body }));
-  await page.route('**/api/attachments/fp-html/preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: FILES.find(file => file.id === 'fp-html').body }));
+  // The server puts its small script in front of the page. This one answers the window like it: a silent page is started again after 5 s and then stopped.
+  const answers = `<script>const c=new MessageChannel();c.port1.onmessage=()=>c.port1.postMessage('here');parent.postMessage('orbitbot-preview','*',[c.port2])</script>`;
+  await page.route('**/api/attachments/fp-html/preview', route => route.fulfill({ status: 200, contentType: 'text/html', body: answers + FILES.find(file => file.id === 'fp-html').body }));
   await page.goto('/');
   await expect(page.locator('#chatColumn .chat-entry').first()).toBeVisible();
 }
@@ -77,7 +79,7 @@ for (const theme of ['light', 'dark']) {
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/json-${theme}.png` });
       await next();
       const running = dialog.locator('iframe.fp-frame'); // HTML runs, but only in a frame of its own (html-preview.spec.js)
-      await expect(running).toHaveAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+      await expect(running).toHaveAttribute('sandbox', 'allow-forms allow-scripts allow-pointer-lock');
       await expect(running.contentFrame().locator('h1')).toHaveText('Seite');
       await expect(dialog.locator('.chat-preview script, .chat-preview h1')).toHaveCount(0);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/html-${theme}.png` });
@@ -163,6 +165,41 @@ test('the PDF under the "Öffnen mit" menu hides while the menu is open, then sh
   await page.keyboard.press('Escape');
   await expect(page.locator('.context-menu__menu')).toHaveCount(0);
   await expect(frame).toHaveCSS('visibility', 'visible');
+  await expect(frame).not.toHaveAttribute('data-under-popover');
+});
+
+test('in full screen the "Öffnen mit" menu opens over the page, and closes with the full screen', async ({ page }) => {
+  await open(page, {
+    native: () => { window.__TAURI__ = { core: { invoke: async command => command === 'file_open_with_apps' ? { blocked: false, apps: [{ name: 'Safari', path: '/Applications/Safari.app', default: true }] } : null } }; },
+  });
+  await page.locator('.chat-doc[data-preview="fp-html"]').click();
+  const dialog = page.locator('.fp-dialog'), frame = dialog.locator('iframe.fp-frame'), full = dialog.locator('[data-fp-page="full"]'), button = dialog.locator('[data-fp="open-with"]');
+  await expect(frame.contentFrame().locator('h1')).toHaveText('Seite');
+  test.skip(!(await full.count()), 'this browser has no full screen for pages');
+  const rows = page.locator('.context-menu__menu [role="menuitem"]');
+  const filled = () => page.evaluate(() => !!(document.fullscreenElement || document.webkitFullscreenElement));
+  await button.click();
+  await expect(page.locator('body > .popover')).toHaveCount(1); // without full screen it hangs where every menu does
+  await button.click();
+  await expect(rows).toHaveCount(0);
+  await full.click();
+  await expect.poll(filled).toBe(true);
+  await button.click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('.fp-dialog > .popover')).toHaveCount(1);
+  expect(await rows.first().evaluate(row => { const r = row.getBoundingClientRect(); return row.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })).toBe(true);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.locator('h2')).toHaveText('seite.html');
+  await expect(page.locator('.context-menu__menu [role="menuitem"]:focus')).toHaveCount(1); // the arrow stayed in the menu
+  await button.click();
+  await expect(rows).toHaveCount(0);
+  await expect(frame).not.toHaveAttribute('data-under-popover');
+  await button.click();
+  await expect(rows).toHaveCount(2);
+  await page.evaluate(() => (document.exitFullscreen || document.webkitExitFullscreen).call(document));
+  await expect.poll(filled).toBe(false);
+  await expect(rows).toHaveCount(0);
   await expect(frame).not.toHaveAttribute('data-under-popover');
 });
 
