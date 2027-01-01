@@ -230,6 +230,7 @@ test('settings: the arrow keys only move along the three modes, Space chooses, a
   await expect(tile('ask')).toBeFocused();
   await page.keyboard.press('End');
   await expect(tile('all')).toBeFocused();
+  await expect(page.locator('#sec-add')).toBeVisible(); // before the Orbis are loaded nothing follows
   await page.keyboard.press('Tab'); // on to what follows, not back to the start of the settings
   expect(await page.evaluate(() => { const tiles = document.querySelector('.st-modes'), at = document.activeElement; return !tiles.contains(at) && !!(tiles.compareDocumentPosition(at) & Node.DOCUMENT_POSITION_FOLLOWING); })).toBe(true);
   await page.keyboard.press('Shift+Tab');
