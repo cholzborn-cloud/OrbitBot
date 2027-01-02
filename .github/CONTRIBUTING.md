@@ -32,7 +32,7 @@ Capture screenshots separately.
 | Change | Commands | CI job |
 | --- | --- | --- |
 | Always | `git diff --check` | – |
-| Rust in `crates/` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked` (`npm run check:rust` runs the first three) | `check` (Ubuntu and macOS), `msrv` |
+| Rust in `crates/` | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release --locked` (`npm run check:rust` runs the first three) | `check` (Ubuntu), `check-macos`, `msrv` |
 | JS, CSS or HTML in `crates/server/assets`, `apps/macos/ui`, `tests/web` | `npm run check:web` runs `npm run lint`, `npm run test:fixtures`, `npm run test:unit` and `npm run test:e2e`. Capture each changed screen. | `web` |
 | Rust in `apps/macos` | `npm run check:mac` runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked`, each with `--manifest-path apps/macos/Cargo.toml`. Run `cargo tauri build` from `apps/macos` on the Mac. | `macos-app` (Tauri build is manual) |
 | Shell scripts | `npm run check:shell` runs ShellCheck in Bash mode and `bash -n` on `*.sh` in `share/deploy`, `share/dev`, `share/release`, `apps/macos` and `.github/scripts`. It runs ShellCheck in `sh` mode on `tests/web/fixtures/bin/*` and on `share/deploy/sandbox/orbitbot-browser` and `orbitbot-desktop`. The two sandbox scripts also get `sh -n`. | `shell` |
