@@ -147,8 +147,9 @@ Run what matches the files you touched, then report what each check proves.
 | Everything before release | `npm run check` (`git diff --check`, Rust, web, shell and link checks and the release build), plus `npm run check:mac` and `cargo tauri build` on the Mac |
 
 `npm run check` does not run the macOS app checks (they need a Mac) or take screenshots.
-When GitHub Actions are switched on (they are off for now), CI runs the Rust checks on Ubuntu and macOS, `cargo check` on Rust 1.90, the macOS app
-checks, shell and Markdown checks, lint and web tests.
+CI runs on every push to `main` and every pull request; a newer push cancels the older run. It runs the Rust checks on Ubuntu and macOS, `cargo check` on Rust 1.90, the macOS app
+checks, shell and Markdown checks, lint and web tests. In a private copy the macOS jobs run only when CI is started by hand, because
+they use up the account's monthly allowance about ten times as fast.
 
 ## Modell-Aufteilung
 

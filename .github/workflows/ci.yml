@@ -4,16 +4,28 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push replaces the run of the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Standard runners are free while this repository is public. In a private one they use up the account's
+# monthly allowance, a macOS minute about ten times as fast as a Linux minute, and an empty allowance
+# stopped the runs of the public repositories too. So a private copy runs the macOS jobs only when CI is
+# started by hand.
+
 jobs:
   check:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.event.repository.private && github.event_name != 'workflow_dispatch') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
@@ -26,6 +38,7 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
@@ -45,7 +58,9 @@ jobs:
   # The macOS app is its own Cargo workspace (native window libraries), so it is checked on the
   # macOS runner only. `cargo tauri build` stays a manual step on the Mac (see CONTRIBUTING).
   macos-app:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
@@ -60,6 +75,7 @@ jobs:
 
   shell:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: npm run check:shell
@@ -68,6 +84,7 @@ jobs:
   # Rust 1.90 is the minimum stated in Cargo.toml, docs/install.md and CONTRIBUTING.
   msrv:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: "1.90"
     steps:
